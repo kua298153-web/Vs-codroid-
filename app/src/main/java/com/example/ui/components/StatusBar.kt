@@ -37,9 +37,12 @@ fun StatusBar(
     cursorCol: Int,
     languageLabel: String,
     tabSize: Int,
+    useCrlf: Boolean,
     themeName: String,
     onBranchClick: () -> Unit,
     onProblemsClick: () -> Unit,
+    onCursorClick: () -> Unit,
+    onToggleEol: () -> Unit,
     onThemeClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -105,9 +108,21 @@ fun StatusBar(
             color = c.statusBarFg,
             fontSize = 11.sp,
             fontFamily = JetBrainsMonoFontFamily,
+            modifier = Modifier
+                .clickable(onClick = onCursorClick)
+                .testTag("status_cursor"),
         )
 
         Text(text = "Spaces: $tabSize", color = c.statusBarFg, fontSize = 11.sp)
+        Text(
+            text = if (useCrlf) "CRLF" else "LF",
+            color = c.statusBarFg,
+            fontSize = 11.sp,
+            fontFamily = JetBrainsMonoFontFamily,
+            modifier = Modifier
+                .clickable(onClick = onToggleEol)
+                .testTag("status_eol"),
+        )
         Text(text = "UTF-8", color = c.statusBarFg, fontSize = 11.sp)
         Text(text = languageLabel, color = c.statusBarFg, fontSize = 11.sp, fontWeight = FontWeight.Medium)
 

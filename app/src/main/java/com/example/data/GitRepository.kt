@@ -254,6 +254,58 @@ class GitRepository(private val workspaceRepo: WorkspaceRepository) {
         return true
     }
 
+    fun restoreFile(workspaceRoot: File, relativePath: String): Boolean {
+        if (!isInitialized(workspaceRoot)) return false
+        val orig = headContent(workspaceRoot, relativePath)
+        if (orig.isEmpty()) return false
+        workspaceRepo.writeFile(workspaceRoot, relativePath, orig)
+        unstageFile(workspaceRoot, relativePath)
+        return true
+    }
+
+    data class MergeResult(val updatedFiles: Int, val conflicts: Int, val summary: String)
+
+    fun mergeBranch(workspaceRoot: File, sourceBranch: String): MergeResult {
+        if (!isInitialized(workspaceRoot)) return MergeResult(0, 0, "Not a Git repository.")
+        val meta = JSONObject(metaFile(workspaceRoot).readText())
+        val currentBranch = meta.optString("currentBranch", "main")
+        val branchesArr = meta.optJSONArray("branches") ?: JSONArray()
+        val existing = (0 until branchesArr.length()).map { branchesArr.getString(it) }
+        if (sourceBranch !in existing) return MergeResult(0, 0, "Branch '$sourceBranch' not found.")
+        if (sourceBranch == currentBranch) return MergeResult(0, 0, "Already on '$sourceBranch'.")
+
+        val oursSnap = readSnapshot(headDir(workspaceRoot, currentBranch))
+        val theirsSnap = readSnapshot(headDir(workspaceRoot, sourceBranch))
+        var updated = 0
+        var conflicts = 0
+        for ((rel, theirsText) in theirsSnap) {
+            val working = runCatching { workspaceRepo.readFile(workspaceRoot, rel) }.getOrDefault("")
+            val oursText = oursSnap[rel]
+            when {
+                oursText == null -> {
+                    workspaceRepo.writeFile(workspaceRoot, rel, theirsText)
+                    updated++
+                }
+                oursText == theirsText -> Unit
+                working == oursText -> {
+                    workspaceRepo.writeFile(workspaceRoot, rel, theirsText)
+                    updated++
+                }
+                else -> {
+                    val conflicted = "<<<<<<< $currentBranch\n$working\n=======\n$theirsText\n>>>>>>> $sourceBranch"
+                    workspaceRepo.writeFile(workspaceRoot, rel, conflicted)
+                    conflicts++
+                }
+            }
+        }
+        val summary = if (conflicts > 0) {
+            "Merged '$sourceBranch' into '$currentBranch' with $conflicts conflict(s) marked."
+        } else {
+            "Merged '$sourceBranch' into '$currentBranch': $updated file(s) updated."
+        }
+        return MergeResult(updated, conflicts, summary)
+    }
+
     fun headContent(workspaceRoot: File, relativePath: String): String {
         if (!isInitialized(workspaceRoot)) return ""
         val meta = runCatching { JSONObject(metaFile(workspaceRoot).readText()) }.getOrNull() ?: return ""

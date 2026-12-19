@@ -308,6 +308,11 @@ data class IdeUiState(
     val showCommandPalette: Boolean = false,
     val showQuickOpen: Boolean = false,
     val showSettings: Boolean = false,
+    val showGoToLine: Boolean = false,
+    val showDevTools: Boolean = false,
+    val terminalRunning: Boolean = false,
+    val useCrlf: Boolean = false,
+    val activeToolTab: Int = 0, // 0=API Tester, 1=JSON Tools, 2=Snippets, 3=Runtimes
     val snackbarMessage: String? = null,
 ) {
     val activeTab: OpenTab? get() = openTabs.firstOrNull { it.relativePath == activeTabPath }

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,6 +94,8 @@ fun SidebarPanel(
     onGitCommit: () -> Unit,
     onGitCreateBranch: (String) -> Unit,
     onGitCheckoutBranch: (String) -> Unit,
+    onGitMergeBranch: (String) -> Unit,
+    onGitRestoreFile: (String) -> Unit,
     onGitStash: () -> Unit,
     onGitPopStash: () -> Unit,
     onRunTask: (TaskConfig) -> Unit,
@@ -100,6 +105,7 @@ fun SidebarPanel(
     onToggleInstallExtension: (String) -> Unit,
     onToggleEnableExtension: (String) -> Unit,
     onSendAiPrompt: (String) -> Unit,
+    onRunLocalHelper: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalIdeColors.current
@@ -152,6 +158,8 @@ fun SidebarPanel(
                 onCommit = onGitCommit,
                 onCreateBranch = onGitCreateBranch,
                 onCheckoutBranch = onGitCheckoutBranch,
+                onMergeBranch = onGitMergeBranch,
+                onRestoreFile = onGitRestoreFile,
                 onStash = onGitStash,
                 onPopStash = onGitPopStash,
                 onOpenFile = { onOpenFile(it, null) },
@@ -178,6 +186,7 @@ fun SidebarPanel(
                 state = state,
                 notice = aiNotice,
                 onSendPrompt = onSendAiPrompt,
+                onRunLocalHelper = onRunLocalHelper,
             )
         }
     }
@@ -421,6 +430,8 @@ private fun SourceControlSidebar(
     onCommit: () -> Unit,
     onCreateBranch: (String) -> Unit,
     onCheckoutBranch: (String) -> Unit,
+    onMergeBranch: (String) -> Unit,
+    onRestoreFile: (String) -> Unit,
     onStash: () -> Unit,
     onPopStash: () -> Unit,
     onOpenFile: (String) -> Unit,
@@ -431,7 +442,7 @@ private fun SourceControlSidebar(
 
     if (!git.initialized) {
         Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("No local Git repository found.", color = c.textSecondary, fontSize = 12.5.sp)
+            Text("No local snapshot Git repository found.", color = c.textSecondary, fontSize = 12.5.sp)
             Button(
                 onClick = onInit,
                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.editorBg),
@@ -448,7 +459,7 @@ private fun SourceControlSidebar(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
-            Text("BRANCH: ${git.currentBranch}", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text("LOCAL SNAPSHOT GIT • ${git.currentBranch}", color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 SidebarInput(
@@ -472,18 +483,39 @@ private fun SourceControlSidebar(
             }
             if (git.branches.size > 1) {
                 Spacer(modifier = Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
                     git.branches.forEach { b ->
-                        Text(
-                            text = b,
-                            color = if (b == git.currentBranch) c.editorBg else c.textSecondary,
-                            fontSize = 10.sp,
+                        val isCurrent = b == git.currentBranch
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(if (b == git.currentBranch) c.accent else c.editorBg)
-                                .clickable { onCheckoutBranch(b) }
+                                .background(if (isCurrent) c.accent else c.editorBg)
+                                .border(0.5.dp, if (isCurrent) c.accent else c.border, RoundedCornerShape(4.dp))
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
+                        ) {
+                            Text(
+                                text = b,
+                                color = if (isCurrent) c.editorBg else c.textSecondary,
+                                fontSize = 10.sp,
+                                modifier = Modifier.clickable { onCheckoutBranch(b) },
+                            )
+                            if (!isCurrent) {
+                                Text(
+                                    text = "Merge",
+                                    color = c.accent,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clickable { onMergeBranch(b) }
+                                        .padding(start = 4.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -546,6 +578,16 @@ private fun SourceControlSidebar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (ch.status == com.example.model.GitChangeStatus.MODIFIED) {
+                    IconButton(onClick = { onRestoreFile(ch.relativePath) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Restore,
+                            contentDescription = "Restore ${ch.relativePath} from HEAD",
+                            tint = c.textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
                 IconButton(onClick = { onToggleStage(ch.relativePath, ch.staged) }) {
                     Icon(
                         imageVector = if (ch.staged) Icons.Outlined.Remove else Icons.Outlined.Add,
@@ -778,6 +820,7 @@ private fun AiAssistantSidebar(
     state: IdeUiState,
     notice: String,
     onSendPrompt: (String) -> Unit,
+    onRunLocalHelper: (String) -> Unit,
 ) {
     val c = LocalIdeColors.current
     var prompt by remember { mutableStateOf("") }
@@ -796,6 +839,34 @@ private fun AiAssistantSidebar(
             Icon(Icons.Outlined.Info, contentDescription = null, tint = c.warning, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(notice, color = c.textPrimary, fontSize = 10.5.sp, lineHeight = 14.sp)
+        }
+
+        // Honest deterministic offline code-assist tools (zero cloud AI)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                "explain" to "Explain",
+                "review" to "Review",
+                "test" to "Draft Tests",
+                "diff" to "Diff Summary",
+            ).forEach { (kind, label) ->
+                Text(
+                    text = label,
+                    color = c.accent,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(c.accentSoft)
+                        .clickable { onRunLocalHelper(kind) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("local_helper_$kind"),
+                )
+            }
         }
 
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {

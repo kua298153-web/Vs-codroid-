@@ -33,9 +33,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val zipExporter = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/zip")
+            ) { uri ->
+                if (uri != null) {
+                    viewModel.exportWorkspaceZip(uri)
+                }
+            }
+
             VSCodroidScreen(
                 viewModel = viewModel,
                 onRequestSafFolder = { safPicker.launch(null) },
+                onRequestExportZip = { suggestedName -> zipExporter.launch(suggestedName) },
             )
         }
     }

@@ -41,8 +41,10 @@ import com.example.model.BottomTab
 import com.example.ui.components.ActivityBar
 import com.example.ui.components.BottomPanel
 import com.example.ui.components.CommandPaletteDialog
+import com.example.ui.components.DevToolsDialog
 import com.example.ui.components.EditorPane
 import com.example.ui.components.ExtraKeyRow
+import com.example.ui.components.GoToLineDialog
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.StatusBar
 import com.example.ui.components.TopCommandBar
@@ -55,8 +57,12 @@ import com.example.viewmodel.IdeViewModel
 fun VSCodroidScreen(
     viewModel: IdeViewModel,
     onRequestSafFolder: () -> Unit,
+    onRequestExportZip: (String) -> Unit,
 ) {
     val state = viewModel.uiState.collectAsStateWithLifecycle().value
+    val toolchainReport = viewModel.toolchainReport.collectAsStateWithLifecycle().value
+    val pendingInsert = viewModel.pendingInsertText.collectAsStateWithLifecycle().value
+    val pendingJumpLine = viewModel.pendingJumpLine.collectAsStateWithLifecycle().value
     val palette = idePaletteById(state.settings.themeId)
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -69,12 +75,15 @@ fun VSCodroidScreen(
 
     // Proper Android back behavior for overlays, drawer, and bottom panel
     BackHandler(
-        enabled = state.showCommandPalette || state.showQuickOpen || state.showSettings || state.findVisible
+        enabled = state.showCommandPalette || state.showQuickOpen || state.showSettings ||
+            state.showGoToLine || state.showDevTools || state.findVisible
     ) {
         when {
             state.showCommandPalette -> viewModel.setShowCommandPalette(false)
             state.showQuickOpen -> viewModel.setShowQuickOpen(false)
             state.showSettings -> viewModel.setShowSettings(false)
+            state.showGoToLine -> viewModel.setShowGoToLine(false)
+            state.showDevTools -> viewModel.setShowDevTools(false)
             state.findVisible -> viewModel.setFindVisible(false)
         }
     }
@@ -95,6 +104,9 @@ fun VSCodroidScreen(
                             }
                             event.key == Key.P -> {
                                 viewModel.setShowQuickOpen(true); true
+                            }
+                            event.key == Key.G -> {
+                                viewModel.setShowGoToLine(true); true
                             }
                             event.key == Key.S -> {
                                 viewModel.saveActiveFile(); true
@@ -141,6 +153,7 @@ fun VSCodroidScreen(
                         onToggleSplit = viewModel::toggleSplitEditor,
                         onToggleTerminal = { viewModel.toggleBottomPanel(BottomTab.TERMINAL) },
                         onRunDiagnostics = { viewModel.executeCommand("cmd_run_diag") },
+                        onOpenDevTools = { viewModel.setShowDevTools(true) },
                     )
                     HorizontalDivider(thickness = 1.dp, color = c.border)
 
@@ -177,6 +190,8 @@ fun VSCodroidScreen(
                                     onGitCommit = viewModel::gitCommit,
                                     onGitCreateBranch = viewModel::gitCreateBranch,
                                     onGitCheckoutBranch = viewModel::gitCheckoutBranch,
+                                    onGitMergeBranch = viewModel::gitMergeBranch,
+                                    onGitRestoreFile = viewModel::gitRestoreFile,
                                     onGitStash = viewModel::gitStash,
                                     onGitPopStash = viewModel::gitPopStash,
                                     onRunTask = viewModel::runTask,
@@ -186,6 +201,7 @@ fun VSCodroidScreen(
                                     onToggleInstallExtension = viewModel::toggleInstallExtension,
                                     onToggleEnableExtension = viewModel::toggleEnableExtension,
                                     onSendAiPrompt = viewModel::sendAiPrompt,
+                                    onRunLocalHelper = viewModel::runLocalAiHelper,
                                     modifier = Modifier.width(sidebarWidth),
                                 )
                                 VerticalDivider(thickness = 1.dp, color = c.border)
@@ -226,6 +242,10 @@ fun VSCodroidScreen(
                                         onOpenSafFolder = onRequestSafFolder,
                                         onOpenTerminal = { viewModel.toggleBottomPanel(BottomTab.TERMINAL) },
                                         onSwitchWorkspace = viewModel::switchWorkspace,
+                                        pendingInsert = pendingInsert,
+                                        onConsumeInsert = viewModel::consumePendingInsert,
+                                        pendingJumpLine = pendingJumpLine,
+                                        onConsumeJumpLine = viewModel::consumePendingJumpLine,
                                         modifier = Modifier.weight(1f),
                                     )
                                     val splitTab = state.splitTab
@@ -270,6 +290,7 @@ fun VSCodroidScreen(
                                         activeTab = state.activeBottomTab,
                                         terminalSessions = state.terminalSessions,
                                         activeTerminal = state.activeTerminal,
+                                        terminalRunning = state.terminalRunning,
                                         diagnostics = state.diagnostics,
                                         outputLines = state.outputLines,
                                         debugState = state.debugState,
@@ -277,6 +298,7 @@ fun VSCodroidScreen(
                                         onSelectTab = { viewModel.toggleBottomPanel(it) },
                                         onClosePanel = viewModel::toggleBottomPanel,
                                         onRunCommand = viewModel::runTerminalCommand,
+                                        onCancelCommand = viewModel::cancelTerminalCommand,
                                         onNewTerminal = viewModel::createTerminalSession,
                                         onSelectTerminal = viewModel::selectTerminal,
                                         onCloseTerminal = viewModel::closeTerminal,
@@ -319,6 +341,8 @@ fun VSCodroidScreen(
                                         onGitCommit = viewModel::gitCommit,
                                         onGitCreateBranch = viewModel::gitCreateBranch,
                                         onGitCheckoutBranch = viewModel::gitCheckoutBranch,
+                                        onGitMergeBranch = viewModel::gitMergeBranch,
+                                        onGitRestoreFile = viewModel::gitRestoreFile,
                                         onGitStash = viewModel::gitStash,
                                         onGitPopStash = viewModel::gitPopStash,
                                         onRunTask = {
@@ -337,6 +361,7 @@ fun VSCodroidScreen(
                                         onToggleInstallExtension = viewModel::toggleInstallExtension,
                                         onToggleEnableExtension = viewModel::toggleEnableExtension,
                                         onSendAiPrompt = viewModel::sendAiPrompt,
+                                        onRunLocalHelper = viewModel::runLocalAiHelper,
                                         modifier = Modifier.width(sidebarWidth),
                                     )
                                     VerticalDivider(thickness = 1.dp, color = c.border)
@@ -378,9 +403,12 @@ fun VSCodroidScreen(
                         cursorCol = state.activeTab?.cursorCol ?: 1,
                         languageLabel = state.activeTab?.language?.label ?: "Plain Text",
                         tabSize = state.settings.tabSize,
+                        useCrlf = state.useCrlf,
                         themeName = palette.displayName,
                         onBranchClick = { viewModel.selectActivityTab(ActivityTab.SOURCE_CONTROL) },
                         onProblemsClick = { viewModel.toggleBottomPanel(BottomTab.PROBLEMS) },
+                        onCursorClick = { viewModel.setShowGoToLine(true) },
+                        onToggleEol = viewModel::toggleLineEndings,
                         onThemeClick = { viewModel.setShowSettings(true) },
                         modifier = Modifier.navigationBarsPadding(),
                     )
@@ -408,6 +436,30 @@ fun VSCodroidScreen(
                 onUpdateSettings = viewModel::updateSettings,
                 onImportSafFolder = onRequestSafFolder,
                 onDismiss = { viewModel.setShowSettings(false) },
+            )
+        }
+
+        if (state.showGoToLine) {
+            val maxLine = state.activeTab?.content?.count { it == '\n' }?.plus(1) ?: 1
+            GoToLineDialog(
+                maxLine = maxLine,
+                onJump = viewModel::jumpToLine,
+                onDismiss = { viewModel.setShowGoToLine(false) },
+            )
+        }
+
+        if (state.showDevTools) {
+            DevToolsDialog(
+                activeTab = state.activeToolTab,
+                onSelectTab = viewModel::setActiveToolTab,
+                toolchainReport = toolchainReport,
+                onInsertSnippet = { snippet -> viewModel.insertSnippetAtEnd(snippet.body) },
+                onExportZip = {
+                    val safeName = state.settings.activeWorkspaceName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    onRequestExportZip("$safeName-backup.zip")
+                },
+                onRefreshRuntimes = viewModel::refreshToolchains,
+                onDismiss = { viewModel.setShowDevTools(false) },
             )
         }
     }

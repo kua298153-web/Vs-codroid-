@@ -4,10 +4,13 @@ import com.example.data.CodeFormatter
 import com.example.data.DiagnosticsEngine
 import com.example.data.DiffEngine
 import com.example.data.GitRepository
+import com.example.data.LanguageIntelligence
 import com.example.data.MarkdownRenderer
+import com.example.data.SecurityGuards
 import com.example.data.SymbolExtractor
 import com.example.data.SyntaxHighlighter
 import com.example.data.TerminalEngine
+import com.example.data.ToolchainManager
 import com.example.data.WorkspaceRepository
 import com.example.model.DiagnosticSeverity
 import com.example.model.DiffLineKind
@@ -151,6 +154,137 @@ class VSCodroidEnginesTest {
 
             val echoRes = engine.execute(session, root, "echo \$EDITOR")
             assertEquals("vscodroid", echoRes.lines.first().text)
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun securityGuardsRejectsZipSlip() {
+        val temp = Files.createTempDirectory("vscodroid_zip_test").toFile()
+        try {
+            SecurityGuards.validateZipEntry(temp, "../../evil.sh")
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun securityGuardsRedactsSecretsAndValidatesHttpUrls() {
+        val raw = "Authorization: Bearer abcdef1234567890 token=sk-1234567890abcdefghijklmnop"
+        val redacted = SecurityGuards.redactSecrets(raw)
+        assertFalse(redacted.contains("abcdef1234567890"))
+        assertFalse(redacted.contains("1234567890abcdefghijklmnop"))
+        assertTrue(redacted.contains("[REDACTED]"))
+
+        assertTrue(SecurityGuards.isSafeHttpUrl("https://open-vsx.org/api/-/search"))
+        assertTrue(SecurityGuards.isSafeHttpUrl("http://localhost:8080/health"))
+        assertFalse(SecurityGuards.isSafeHttpUrl("file:///etc/passwd"))
+        assertFalse(SecurityGuards.isSafeHttpUrl("javascript:alert(1)"))
+    }
+
+    @Test
+    fun languageIntelligenceProvidesCompletionIndentDefinitionAndLineMath() {
+        val code = "fun calculateTotal(items: List<Int>): Int {\n    return items.sum()\n}"
+        val completions = LanguageIntelligence.suggestCompletions("$code\ncalc", "$code\ncalc".length, LanguageId.KOTLIN)
+        assertTrue(completions.any { it.label == "calculateTotal" })
+
+        val autoIndent = LanguageIntelligence.applyAutoCloseOrIndent("fun demo() {", "fun demo() {\n", 12, 13, 4)
+        assertEquals("fun demo() {\n    ", autoIndent?.first)
+
+        val autoClose = LanguageIntelligence.applyAutoCloseOrIndent("val x = ", "val x = (", 8, 9, 4)
+        assertEquals("val x = ()", autoClose?.first)
+        assertEquals(9, autoClose?.second)
+
+        val def = LanguageIntelligence.findDefinition("calculateTotal", mapOf("src/Cart.kt" to code))
+        assertEquals("src/Cart.kt", def?.relativePath)
+        assertEquals(1, def?.line)
+
+        val line2Start = LanguageIntelligence.lineToIndex(code, 2)
+        assertEquals(2 to 1, LanguageIntelligence.indexToLineCol(code, line2Start))
+
+        val crlf = LanguageIntelligence.convertLineEndings("a\nb\nc", useCrlf = true)
+        assertEquals("a\r\nb\r\nc", crlf)
+        assertEquals("a\nb\nc", LanguageIntelligence.convertLineEndings(crlf, useCrlf = false))
+
+        val explained = LanguageIntelligence.localExplainFile("src/Cart.kt", code, LanguageId.KOTLIN)
+        assertTrue(explained.contains("Offline"))
+        assertTrue(explained.contains("calculateTotal"))
+
+        val testDraft = LanguageIntelligence.localDraftTestSkeleton("src/Cart.kt", code, LanguageId.KOTLIN)
+        assertTrue(testDraft.contains("test_calculateTotal"))
+    }
+
+    @Test
+    fun gitRepositorySupportsRestoreAndMergeWithConflictMarkers() {
+        val temp = Files.createTempDirectory("vscodroid_git_merge_test").toFile()
+        try {
+            val wsRepo = WorkspaceRepository(temp)
+            val root = wsRepo.workspaceDir("repo")
+            wsRepo.writeFile(root, "App.kt", "v1")
+
+            val git = GitRepository(wsRepo)
+            git.init(root)
+            git.stageAll(root)
+            git.commit(root, "Base")
+
+            // Test restoreFile
+            wsRepo.writeFile(root, "App.kt", "dirty")
+            assertTrue(git.restoreFile(root, "App.kt"))
+            assertEquals("v1", wsRepo.readFile(root, "App.kt"))
+
+            // Create feature branch with new file + changed App.kt
+            assertTrue(git.createBranch(root, "feature"))
+            wsRepo.writeFile(root, "App.kt", "feature-v2")
+            wsRepo.writeFile(root, "Helper.kt", "fun help() = Unit")
+            git.stageAll(root)
+            git.commit(root, "Feature commit")
+
+            // Clean merge back to main
+            assertTrue(git.checkoutBranch(root, "main"))
+            wsRepo.writeFile(root, "App.kt", "v1")
+            val cleanMerge = git.mergeBranch(root, "feature")
+            assertEquals(0, cleanMerge.conflicts)
+            assertEquals("feature-v2", wsRepo.readFile(root, "App.kt"))
+            assertEquals("fun help() = Unit", wsRepo.readFile(root, "Helper.kt"))
+
+            // Conflict merge when working tree diverges from HEAD
+            wsRepo.writeFile(root, "App.kt", "main-diverged")
+            val conflictMerge = git.mergeBranch(root, "feature")
+            assertEquals(1, conflictMerge.conflicts)
+            val mergedText = wsRepo.readFile(root, "App.kt")
+            assertTrue(mergedText.contains("<<<<<<< main"))
+            assertTrue(mergedText.contains("feature-v2"))
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun toolchainProbeAndExtendedTerminalBuiltinsWork() = runTest {
+        val temp = Files.createTempDirectory("vscodroid_tools_test").toFile()
+        try {
+            val report = ToolchainManager.probe(temp)
+            assertTrue(report.tools.isNotEmpty())
+            assertTrue(report.maxHeapMb > 0)
+
+            val wsRepo = WorkspaceRepository(temp)
+            val root = wsRepo.workspaceDir("term2")
+            val git = GitRepository(wsRepo)
+            val engine = TerminalEngine(wsRepo, git)
+            val session = TerminalSession(id = "t2", title = "sh #2")
+
+            wsRepo.writeFile(root, "a.txt", "hello")
+            val cpRes = engine.execute(session, root, "cp a.txt b.txt")
+            assertTrue(cpRes.workspaceMutated)
+            assertEquals("hello", wsRepo.readFile(root, "b.txt"))
+
+            val mvRes = engine.execute(session, root, "mv b.txt c.txt")
+            assertTrue(mvRes.workspaceMutated)
+            assertEquals("hello", wsRepo.readFile(root, "c.txt"))
+
+            val runtimesRes = engine.execute(session, root, "runtimes")
+            assertTrue(runtimesRes.lines.any { it.text.contains("ABI:") })
         } finally {
             temp.deleteRecursively()
         }

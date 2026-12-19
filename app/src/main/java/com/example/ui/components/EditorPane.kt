@@ -47,7 +47,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,15 +61,18 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.LanguageIntelligence
 import com.example.data.SyntaxHighlighter
 import com.example.model.DiffLine
 import com.example.model.IdeSettings
@@ -104,6 +111,10 @@ fun EditorPane(
     onOpenSafFolder: () -> Unit,
     onOpenTerminal: () -> Unit,
     onSwitchWorkspace: (String) -> Unit,
+    pendingInsert: Pair<Long, String>? = null,
+    onConsumeInsert: () -> Unit = {},
+    pendingJumpLine: Pair<Long, Int>? = null,
+    onConsumeJumpLine: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalIdeColors.current
@@ -325,6 +336,10 @@ fun EditorPane(
                 CodeEditorSurface(
                     tab = activeTab,
                     settings = settings,
+                    pendingInsert = pendingInsert,
+                    onConsumeInsert = onConsumeInsert,
+                    pendingJumpLine = pendingJumpLine,
+                    onConsumeJumpLine = onConsumeJumpLine,
                     onContentChange = onContentChange,
                     onToggleBreakpoint = onToggleBreakpoint,
                     modifier = Modifier.weight(1f),
@@ -338,6 +353,10 @@ fun EditorPane(
 private fun CodeEditorSurface(
     tab: OpenTab,
     settings: IdeSettings,
+    pendingInsert: Pair<Long, String>?,
+    onConsumeInsert: () -> Unit,
+    pendingJumpLine: Pair<Long, Int>?,
+    onConsumeJumpLine: () -> Unit,
     onContentChange: (String, String, Int, Int) -> Unit,
     onToggleBreakpoint: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -345,8 +364,47 @@ private fun CodeEditorSurface(
     val c = LocalIdeColors.current
     val vScroll = rememberScrollState()
     val hScroll = rememberScrollState()
-    val lines = remember(tab.content) { tab.content.split('\n') }
     val lineHeightSp = (settings.fontSizeSp * 1.48f).sp
+
+    var tfv by remember(tab.relativePath) {
+        val initialIdx = LanguageIntelligence.lineToIndex(tab.content, tab.cursorLine)
+        mutableStateOf(TextFieldValue(tab.content, TextRange(initialIdx)))
+    }
+
+    // Sync external edits (Undo, Redo, Format, Replace All, Git Restore/Merge)
+    LaunchedEffect(tab.relativePath, tab.content) {
+        if (tfv.text != tab.content) {
+            val safeCursor = tfv.selection.end.coerceIn(0, tab.content.length)
+            tfv = TextFieldValue(tab.content, TextRange(safeCursor))
+        }
+    }
+
+    // Cursor-aware insert from ExtraKeyRow or Snippets
+    LaunchedEffect(pendingInsert) {
+        val payload = pendingInsert ?: return@LaunchedEffect
+        val snippet = payload.second
+        val start = tfv.selection.min.coerceIn(0, tfv.text.length)
+        val end = tfv.selection.max.coerceIn(0, tfv.text.length)
+        val nextText = tfv.text.substring(0, start) + snippet + tfv.text.substring(end)
+        val nextCursor = start + snippet.length
+        tfv = TextFieldValue(nextText, TextRange(nextCursor))
+        val (line, col) = LanguageIntelligence.indexToLineCol(nextText, nextCursor)
+        onContentChange(tab.relativePath, nextText, line, col)
+        onConsumeInsert()
+    }
+
+    // Jump to line from GoToLineDialog, Outline, Search, or Problems
+    LaunchedEffect(pendingJumpLine) {
+        val target = pendingJumpLine ?: return@LaunchedEffect
+        val idx = LanguageIntelligence.lineToIndex(tfv.text, target.second)
+        tfv = tfv.copy(selection = TextRange(idx))
+        onConsumeJumpLine()
+    }
+
+    val lines = remember(tfv.text) { tfv.text.split('\n') }
+    val suggestions = remember(tfv.text, tfv.selection.end, tab.language) {
+        LanguageIntelligence.suggestCompletions(tfv.text, tfv.selection.end, tab.language)
+    }
 
     val highlightTransformation = remember(tab.language, c.syntax) {
         VisualTransformation { raw ->
@@ -357,106 +415,168 @@ private fun CodeEditorSurface(
         }
     }
 
-    Row(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(vScroll),
-    ) {
-        // Line numbers & breakpoint gutter
-        if (settings.showLineNumbers) {
-            Column(
-                modifier = Modifier
-                    .background(c.editorBg)
-                    .padding(top = 10.dp, bottom = 32.dp, start = 4.dp, end = 8.dp),
-                horizontalAlignment = Alignment.End,
-            ) {
-                lines.forEachIndexed { idx, _ ->
-                    val lineNo = idx + 1
-                    val hasBp = lineNo in tab.breakpoints
-                    Row(
-                        modifier = Modifier
-                            .clickable { onToggleBreakpoint(tab.relativePath, lineNo) }
-                            .padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(vScroll),
+        ) {
+            // Line numbers & breakpoint gutter
+            if (settings.showLineNumbers) {
+                Column(
+                    modifier = Modifier
+                        .background(c.editorBg)
+                        .padding(top = 10.dp, bottom = 32.dp, start = 4.dp, end = 8.dp),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    lines.forEachIndexed { idx, _ ->
+                        val lineNo = idx + 1
+                        val hasBp = lineNo in tab.breakpoints
+                        Row(
                             modifier = Modifier
-                                .size(6.dp)
-                                .background(if (hasBp) c.error else Color.Transparent, CircleShape)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = lineNo.toString(),
-                            color = if (lineNo == tab.cursorLine) c.lineNumberActive else c.lineNumber,
-                            fontSize = (settings.fontSizeSp - 1).coerceAtLeast(10).sp,
-                            lineHeight = lineHeightSp,
-                            fontFamily = JetBrainsMonoFontFamily,
-                        )
+                                .clickable { onToggleBreakpoint(tab.relativePath, lineNo) }
+                                .padding(horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .background(if (hasBp) c.error else Color.Transparent, CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = lineNo.toString(),
+                                color = if (lineNo == tab.cursorLine) c.lineNumberActive else c.lineNumber,
+                                fontSize = (settings.fontSizeSp - 1).coerceAtLeast(10).sp,
+                                lineHeight = lineHeightSp,
+                                fontFamily = JetBrainsMonoFontFamily,
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(c.border.copy(alpha = 0.6f))
+                )
+            }
+
+            // Editable syntax-highlighted code canvas
+            val editorModifier = if (settings.wordWrap) {
+                Modifier.weight(1f)
+            } else {
+                Modifier
+                    .weight(1f)
+                    .horizontalScroll(hScroll)
+            }
+            BasicTextField(
+                value = tfv,
+                onValueChange = { updated ->
+                    val smart = LanguageIntelligence.applyAutoCloseOrIndent(
+                        oldText = tfv.text,
+                        newText = updated.text,
+                        oldCursor = tfv.selection.end,
+                        newCursor = updated.selection.end,
+                        tabSize = settings.tabSize,
+                    )
+                    val finalValue = if (smart != null) {
+                        TextFieldValue(smart.first, TextRange(smart.second))
+                    } else updated
+                    tfv = finalValue
+                    val (line, col) = LanguageIntelligence.indexToLineCol(finalValue.text, finalValue.selection.end)
+                    onContentChange(tab.relativePath, finalValue.text, line, col)
+                },
+                modifier = editorModifier
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .padding(bottom = 80.dp)
+                    .testTag("code_editor_input"),
+                textStyle = TextStyle(
+                    color = c.textPrimary,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = settings.fontSizeSp.sp,
+                    lineHeight = lineHeightSp,
+                ),
+                cursorBrush = SolidColor(c.accent),
+                visualTransformation = highlightTransformation,
+            )
+
+            // Compact Minimap Strip
+            if (settings.showMinimap) {
+                Column(
+                    modifier = Modifier
+                        .width(26.dp)
+                        .padding(top = 10.dp, end = 4.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    lines.take(80).forEach { line ->
+                        val ratio = (line.trim().length / 48f).coerceIn(0f, 1f)
+                        if (ratio > 0.02f) {
+                            val barColor = when {
+                                line.trimStart().startsWith("//") || line.trimStart().startsWith("#") -> c.syntax.comment.copy(alpha = 0.5f)
+                                line.contains("fun ") || line.contains("def ") || line.contains("class ") -> c.accent.copy(alpha = 0.7f)
+                                else -> c.textMuted.copy(alpha = 0.35f)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(ratio)
+                                    .height(2.dp)
+                                    .background(barColor, RoundedCornerShape(1.dp))
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.height(2.dp))
+                        }
                     }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .fillMaxHeight()
-                    .background(c.border.copy(alpha = 0.6f))
-            )
         }
 
-        // Editable syntax-highlighted code canvas
-        val editorModifier = if (settings.wordWrap) {
-            Modifier.weight(1f)
-        } else {
-            Modifier
-                .weight(1f)
-                .horizontalScroll(hScroll)
-        }
-        BasicTextField(
-            value = tab.content,
-            onValueChange = { updated ->
-                val lineCount = updated.count { it == '\n' } + 1
-                val lastNewLine = updated.lastIndexOf('\n')
-                val col = updated.length - lastNewLine
-                onContentChange(tab.relativePath, updated, lineCount, col)
-            },
-            modifier = editorModifier
-                .padding(horizontal = 10.dp, vertical = 10.dp)
-                .padding(bottom = 80.dp)
-                .testTag("code_editor_input"),
-            textStyle = TextStyle(
-                color = c.textPrimary,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = settings.fontSizeSp.sp,
-                lineHeight = lineHeightSp,
-            ),
-            cursorBrush = SolidColor(c.accent),
-            visualTransformation = highlightTransformation,
-        )
-
-        // Compact Minimap Strip
-        if (settings.showMinimap) {
-            Column(
+        // Inline autocomplete suggestion strip
+        if (suggestions.isNotEmpty()) {
+            HorizontalDivider(thickness = 0.5.dp, color = c.border)
+            Row(
                 modifier = Modifier
-                    .width(26.dp)
-                    .padding(top = 10.dp, end = 4.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .fillMaxWidth()
+                    .background(c.panelBg)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                lines.take(80).forEach { line ->
-                    val ratio = (line.trim().length / 48f).coerceIn(0f, 1f)
-                    if (ratio > 0.02f) {
-                        val barColor = when {
-                            line.trimStart().startsWith("//") || line.trimStart().startsWith("#") -> c.syntax.comment.copy(alpha = 0.5f)
-                            line.contains("fun ") || line.contains("def ") || line.contains("class ") -> c.accent.copy(alpha = 0.7f)
-                            else -> c.textMuted.copy(alpha = 0.35f)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(ratio)
-                                .height(2.dp)
-                                .background(barColor, RoundedCornerShape(1.dp))
+                suggestions.forEach { s ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.editorBg)
+                            .border(0.5.dp, c.border, RoundedCornerShape(6.dp))
+                            .clickable {
+                                val cursor = tfv.selection.end.coerceIn(0, tfv.text.length)
+                                val prefix = LanguageIntelligence.currentWordPrefix(tfv.text, cursor)
+                                val replaceStart = (cursor - prefix.length).coerceAtLeast(0)
+                                val nextText = tfv.text.substring(0, replaceStart) + s.insertText + tfv.text.substring(cursor)
+                                val nextCursor = replaceStart + s.insertText.length
+                                tfv = TextFieldValue(nextText, TextRange(nextCursor))
+                                val (line, col) = LanguageIntelligence.indexToLineCol(nextText, nextCursor)
+                                onContentChange(tab.relativePath, nextText, line, col)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = s.kind.uppercase(),
+                            color = if (s.kind == "snip") c.warning else if (s.kind == "kw") c.accent else c.success,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = JetBrainsMonoFontFamily,
                         )
-                    } else {
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = s.label,
+                            color = c.textPrimary,
+                            fontSize = 11.sp,
+                            fontFamily = JetBrainsMonoFontFamily,
+                        )
                     }
                 }
             }

@@ -27,15 +27,8 @@ class WorkspaceRepository(private val baseRoot: File) {
         return dir
     }
 
-    fun resolveSafe(workspaceRoot: File, relativePath: String): File {
-        val cleaned = relativePath.trimStart('/', '\\')
-        val candidate = File(workspaceRoot, cleaned).canonicalFile
-        val rootCanonical = workspaceRoot.canonicalFile
-        require(candidate.path == rootCanonical.path || candidate.path.startsWith(rootCanonical.path + File.separator)) {
-            "Path escapes workspace root: $relativePath"
-        }
-        return candidate
-    }
+    fun resolveSafe(workspaceRoot: File, relativePath: String): File =
+        SecurityGuards.resolveContainedPath(workspaceRoot, relativePath)
 
     fun ensureStarterWorkspace(name: String = "starter-android-app"): File {
         val dir = workspaceDir(name)

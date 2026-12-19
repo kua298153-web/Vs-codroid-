@@ -6,15 +6,19 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AiRepository
 import com.example.data.CodeFormatter
+import com.example.data.DeviceEnvironmentReport
 import com.example.data.DiagnosticsEngine
 import com.example.data.DiffEngine
 import com.example.data.ExtensionRepository
 import com.example.data.GitRepository
+import com.example.data.LanguageIntelligence
 import com.example.data.PlaceholderAiRepository
 import com.example.data.SettingsStore
 import com.example.data.SymbolExtractor
 import com.example.data.TaskRunner
 import com.example.data.TerminalEngine
+import com.example.data.ToolchainManager
+import com.example.data.WorkspaceExporter
 import com.example.data.WorkspaceRepository
 import com.example.model.ActivityTab
 import com.example.model.AiMessage
@@ -55,13 +59,26 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(IdeUiState())
     val uiState: StateFlow<IdeUiState> = _uiState.asStateFlow()
 
+    private val _toolchainReport = MutableStateFlow(
+        DeviceEnvironmentReport("probing…", android.os.Build.VERSION.SDK_INT, 0L, 0L, emptyList())
+    )
+    val toolchainReport: StateFlow<DeviceEnvironmentReport> = _toolchainReport.asStateFlow()
+
+    private val _pendingInsertText = MutableStateFlow<Pair<Long, String>?>(null)
+    val pendingInsertText: StateFlow<Pair<Long, String>?> = _pendingInsertText.asStateFlow()
+
+    private val _pendingJumpLine = MutableStateFlow<Pair<Long, Int>?>(null)
+    val pendingJumpLine: StateFlow<Pair<Long, Int>?> = _pendingJumpLine.asStateFlow()
+
     private val initialCommands = listOf(
         IdeCommand("cmd_save", "File: Save Active File", "File", "Ctrl+S"),
         IdeCommand("cmd_save_all", "File: Save All", "File"),
         IdeCommand("cmd_new_file", "File: New File…", "File"),
         IdeCommand("cmd_quick_open", "Go to File…", "Navigation", "Ctrl+P"),
+        IdeCommand("cmd_goto_line", "Go to Line…", "Navigation", "Ctrl+G"),
         IdeCommand("cmd_find", "Find / Replace in File", "Edit", "Ctrl+F"),
         IdeCommand("cmd_format", "Format Document", "Edit", "Shift+Alt+F"),
+        IdeCommand("cmd_toggle_eol", "Change End of Line Sequence (LF/CRLF)", "Edit"),
         IdeCommand("cmd_undo", "Undo", "Edit", "Ctrl+Z"),
         IdeCommand("cmd_redo", "Redo", "Edit", "Ctrl+Y"),
         IdeCommand("cmd_toggle_sidebar", "View: Toggle Primary Side Bar", "View", "Ctrl+B"),
@@ -71,6 +88,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         IdeCommand("cmd_diff", "Git: Toggle Diff vs HEAD", "Git"),
         IdeCommand("cmd_git_init", "Git: Initialize Repository", "Git"),
         IdeCommand("cmd_git_stage_all", "Git: Stage All Changes", "Git"),
+        IdeCommand("cmd_git_merge", "Git: Merge Other Branch into Current", "Git"),
+        IdeCommand("cmd_devtools", "Tools: Open Developer Tools", "Tools"),
+        IdeCommand("cmd_api_tester", "Tools: HTTP API Tester", "Tools"),
+        IdeCommand("cmd_json_tools", "Tools: JSON Formatter & Validator", "Tools"),
+        IdeCommand("cmd_snippets", "Tools: Insert Code Snippet", "Tools"),
+        IdeCommand("cmd_runtimes", "Tools: Inspect Device Runtimes & Export", "Tools"),
         IdeCommand("cmd_run_diag", "Tasks: Scan Workspace Diagnostics", "Tasks"),
         IdeCommand("cmd_run_tests", "Test: Run Workspace Tests", "Test"),
         IdeCommand("cmd_new_term", "Terminal: Create New Terminal", "Terminal"),
@@ -118,6 +141,14 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         reloadWorkspace(workspaceRoot, openDefaultFile = true)
+        refreshToolchains()
+    }
+
+    fun refreshToolchains() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val report = ToolchainManager.probe(getApplication<Application>().filesDir)
+            _toolchainReport.value = report
+        }
     }
 
     private fun currentWorkspaceRoot(): File =
@@ -211,6 +242,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     } else state.openTabs,
                 )
+            }
+            if (jumpToLine != null) {
+                _pendingJumpLine.value = System.nanoTime() to jumpToLine
             }
             return
         }
@@ -397,8 +431,47 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun insertSnippetAtEnd(snippet: String) {
+        if (_uiState.value.activeTab == null) return
+        _pendingInsertText.value = System.nanoTime() to snippet
+    }
+
+    fun consumePendingInsert() {
+        _pendingInsertText.value = null
+    }
+
+    fun jumpToLine(line: Int) {
         val tab = _uiState.value.activeTab ?: return
-        updateTabContent(tab.relativePath, tab.content + snippet, tab.cursorLine, tab.cursorCol + snippet.length)
+        val maxLine = tab.content.count { it == '\n' } + 1
+        val safeLine = line.coerceIn(1, maxLine)
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map {
+                    if (it.relativePath == tab.relativePath) it.copy(cursorLine = safeLine, cursorCol = 1) else it
+                }
+            )
+        }
+        _pendingJumpLine.value = System.nanoTime() to safeLine
+    }
+
+    fun consumePendingJumpLine() {
+        _pendingJumpLine.value = null
+    }
+
+    fun toggleLineEndings() {
+        val nextCrlf = !_uiState.value.useCrlf
+        val tab = _uiState.value.activeTab
+        if (tab != null) {
+            val converted = LanguageIntelligence.convertLineEndings(tab.content, nextCrlf)
+            if (converted != tab.content) {
+                updateTabContent(tab.relativePath, converted, tab.cursorLine, tab.cursorCol)
+            }
+        }
+        _uiState.update {
+            it.copy(
+                useCrlf = nextCrlf,
+                snackbarMessage = "Line endings: ${if (nextCrlf) "CRLF" else "LF"}",
+            )
+        }
     }
 
     fun toggleDiffForActive() {
@@ -634,6 +707,53 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun gitRestoreFile(relativePath: String) {
+        val root = currentWorkspaceRoot()
+        if (gitRepo.restoreFile(root, relativePath)) {
+            val restored = workspaceRepo.readFile(root, relativePath)
+            _uiState.update { state ->
+                state.copy(
+                    openTabs = state.openTabs.map {
+                        if (it.relativePath == relativePath) it.copy(content = restored, savedContent = restored) else it
+                    },
+                    snackbarMessage = "Restored $relativePath from HEAD",
+                )
+            }
+            reloadWorkspace(root)
+        } else {
+            postMessage("No HEAD snapshot found for $relativePath")
+        }
+    }
+
+    fun gitMergeBranch(sourceBranch: String) {
+        val root = currentWorkspaceRoot()
+        val result = gitRepo.mergeBranch(root, sourceBranch)
+        appendOutput("[git] ${result.summary}")
+        reloadWorkspace(root)
+        // Sync any open tabs modified by the merge
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map { tab ->
+                    val disk = runCatching { workspaceRepo.readFile(root, tab.relativePath) }.getOrDefault(tab.content)
+                    if (disk != tab.content) tab.copy(content = disk, savedContent = disk) else tab
+                },
+                snackbarMessage = result.summary,
+            )
+        }
+    }
+
+    fun exportWorkspaceZip(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                WorkspaceExporter.exportToZip(getApplication(), currentWorkspaceRoot(), uri)
+            }.onSuccess { count ->
+                postMessage("Exported $count file(s) to ZIP backup")
+            }.onFailure { err ->
+                postMessage("ZIP export failed: ${err.message ?: "unknown error"}")
+            }
+        }
+    }
+
     // Terminal
     fun createTerminalSession() {
         val count = _uiState.value.terminalSessions.size + 1
@@ -674,7 +794,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         if (cmd.isEmpty()) return
         val promptPrefix = if (active.cwdRelative.isBlank()) "$ " else "${active.cwdRelative} $ "
         viewModelScope.launch {
-            val result = terminalEngine.execute(active, currentWorkspaceRoot(), cmd)
+            _uiState.update { it.copy(terminalRunning = true) }
+            val result = try {
+                terminalEngine.execute(active, currentWorkspaceRoot(), cmd)
+            } finally {
+                _uiState.update { it.copy(terminalRunning = false) }
+            }
             _uiState.update { state ->
                 val updatedSessions = state.terminalSessions.map { s ->
                     if (s.id != active.id) s
@@ -695,6 +820,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             if (result.workspaceMutated || result.gitMutated) {
                 reloadWorkspace()
             }
+        }
+    }
+
+    fun cancelTerminalCommand() {
+        if (terminalEngine.cancelActiveProcess()) {
+            _uiState.update { it.copy(terminalRunning = false, snackbarMessage = "Cancelled running command") }
         }
     }
 
@@ -864,6 +995,36 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun runLocalAiHelper(kind: String) {
+        val active = _uiState.value.activeTab
+        val content = when (kind) {
+            "explain" -> if (active == null) {
+                "[Local Static Analysis] Open a file first to inspect its symbols and structure."
+            } else {
+                LanguageIntelligence.localExplainFile(active.relativePath, active.content, active.language)
+            }
+            "review" -> LanguageIntelligence.localReviewDiagnostics(_uiState.value.diagnostics)
+            "test" -> if (active == null) {
+                "[Local Test Template] Open a file first to draft a test skeleton."
+            } else {
+                LanguageIntelligence.localDraftTestSkeleton(active.relativePath, active.content, active.language)
+            }
+            "diff" -> if (active == null) {
+                "[Local Diff Summary] Open a file first to summarize changes vs HEAD."
+            } else {
+                LanguageIntelligence.localSummarizeDiff(active.relativePath, getDiffForTab(active))
+            }
+            else -> "[Local Helper] Unknown helper action."
+        }
+        val msg = AiMessage(
+            id = "local-${UUID.randomUUID()}",
+            role = "assistant",
+            content = content,
+            isPlaceholder = false,
+        )
+        _uiState.update { it.copy(aiMessages = it.aiMessages + msg) }
+    }
+
     // Modifier keys for extra key row
     fun toggleCtrl() = _uiState.update { it.copy(ctrlActive = !it.ctrlActive) }
     fun toggleAlt() = _uiState.update { it.copy(altActive = !it.altActive) }
@@ -873,6 +1034,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowCommandPalette(show: Boolean) = _uiState.update { it.copy(showCommandPalette = show, showQuickOpen = false) }
     fun setShowQuickOpen(show: Boolean) = _uiState.update { it.copy(showQuickOpen = show, showCommandPalette = false) }
     fun setShowSettings(show: Boolean) = _uiState.update { it.copy(showSettings = show) }
+    fun setShowGoToLine(show: Boolean) = _uiState.update { it.copy(showGoToLine = show) }
+    fun setShowDevTools(show: Boolean) = _uiState.update { it.copy(showDevTools = show) }
+    fun setActiveToolTab(tab: Int) = _uiState.update { it.copy(activeToolTab = tab.coerceIn(0, 3)) }
     fun clearSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }
 
     fun updateSettings(transform: (IdeSettings) -> IdeSettings) {
@@ -888,8 +1052,10 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             "cmd_save_all" -> saveAllFiles()
             "cmd_new_file" -> createFile("untitled_${System.currentTimeMillis() % 1000}.kt")
             "cmd_quick_open" -> setShowQuickOpen(true)
+            "cmd_goto_line" -> setShowGoToLine(true)
             "cmd_find" -> setFindVisible(!_uiState.value.findVisible)
             "cmd_format" -> formatActiveFile()
+            "cmd_toggle_eol" -> toggleLineEndings()
             "cmd_undo" -> undoActive()
             "cmd_redo" -> redoActive()
             "cmd_toggle_sidebar" -> toggleSidebar()
@@ -899,6 +1065,19 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             "cmd_diff" -> toggleDiffForActive()
             "cmd_git_init" -> gitInit()
             "cmd_git_stage_all" -> gitStageAll()
+            "cmd_git_merge" -> {
+                val git = _uiState.value.gitState
+                val other = git.branches.firstOrNull { it != git.currentBranch }
+                if (other != null) gitMergeBranch(other) else postMessage("Create another branch before merging")
+            }
+            "cmd_devtools" -> _uiState.update { it.copy(showDevTools = true) }
+            "cmd_api_tester" -> _uiState.update { it.copy(showDevTools = true, activeToolTab = 0) }
+            "cmd_json_tools" -> _uiState.update { it.copy(showDevTools = true, activeToolTab = 1) }
+            "cmd_snippets" -> _uiState.update { it.copy(showDevTools = true, activeToolTab = 2) }
+            "cmd_runtimes" -> {
+                refreshToolchains()
+                _uiState.update { it.copy(showDevTools = true, activeToolTab = 3) }
+            }
             "cmd_run_diag" -> runTask(TaskConfig("Scan Diagnostics", "diagnostics", "scan"))
             "cmd_run_tests" -> runAllTests()
             "cmd_new_term" -> createTerminalSession()

@@ -30,6 +30,8 @@ import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Stop
@@ -70,6 +72,7 @@ fun BottomPanel(
     activeTab: BottomTab,
     terminalSessions: List<TerminalSession>,
     activeTerminal: TerminalSession?,
+    terminalRunning: Boolean,
     diagnostics: List<Diagnostic>,
     outputLines: List<String>,
     debugState: DebugState,
@@ -77,6 +80,7 @@ fun BottomPanel(
     onSelectTab: (BottomTab) -> Unit,
     onClosePanel: () -> Unit,
     onRunCommand: (String) -> Unit,
+    onCancelCommand: () -> Unit,
     onNewTerminal: () -> Unit,
     onSelectTerminal: (String) -> Unit,
     onCloseTerminal: (String) -> Unit,
@@ -150,9 +154,11 @@ fun BottomPanel(
             BottomTab.TERMINAL -> TerminalTabView(
                 sessions = terminalSessions,
                 active = activeTerminal,
+                isRunning = terminalRunning,
                 onSelect = onSelectTerminal,
                 onClose = onCloseTerminal,
                 onRunCommand = onRunCommand,
+                onCancelCommand = onCancelCommand,
                 modifier = Modifier.weight(1f),
             )
             BottomTab.PROBLEMS -> ProblemsTabView(
@@ -181,13 +187,16 @@ fun BottomPanel(
 private fun TerminalTabView(
     sessions: List<TerminalSession>,
     active: TerminalSession?,
+    isRunning: Boolean,
     onSelect: (String) -> Unit,
     onClose: (String) -> Unit,
     onRunCommand: (String) -> Unit,
+    onCancelCommand: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalIdeColors.current
     var commandText by remember { mutableStateOf("") }
+    var historyIndex by remember(active?.id, active?.history?.size) { mutableStateOf(-1) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(active?.lines?.size) {
@@ -302,21 +311,76 @@ private fun TerminalTabView(
                         .testTag("terminal_command_input"),
                 )
             }
-            IconButton(
-                onClick = {
-                    if (commandText.isNotBlank()) {
-                        onRunCommand(commandText)
-                        commandText = ""
-                    }
-                },
-                modifier = Modifier.testTag("terminal_send_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.Send,
-                    contentDescription = "Run command",
-                    tint = c.accent,
-                    modifier = Modifier.size(18.dp),
-                )
+            val history = active?.history.orEmpty()
+            if (history.isNotEmpty()) {
+                IconButton(
+                    onClick = {
+                        val nextIdx = if (historyIndex == -1) history.lastIndex else (historyIndex - 1).coerceAtLeast(0)
+                        historyIndex = nextIdx
+                        commandText = history.getOrNull(nextIdx).orEmpty()
+                    },
+                    modifier = Modifier.testTag("terminal_history_up"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowUp,
+                        contentDescription = "Previous command",
+                        tint = c.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (historyIndex != -1) {
+                            val nextIdx = historyIndex + 1
+                            if (nextIdx >= history.size) {
+                                historyIndex = -1
+                                commandText = ""
+                            } else {
+                                historyIndex = nextIdx
+                                commandText = history[nextIdx]
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("terminal_history_down"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "Next command",
+                        tint = c.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (isRunning) {
+                IconButton(
+                    onClick = onCancelCommand,
+                    modifier = Modifier.testTag("terminal_cancel_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Stop,
+                        contentDescription = "Cancel running command",
+                        tint = c.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            } else {
+                IconButton(
+                    onClick = {
+                        if (commandText.isNotBlank()) {
+                            onRunCommand(commandText)
+                            commandText = ""
+                            historyIndex = -1
+                        }
+                    },
+                    modifier = Modifier.testTag("terminal_send_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Send,
+                        contentDescription = "Run command",
+                        tint = c.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

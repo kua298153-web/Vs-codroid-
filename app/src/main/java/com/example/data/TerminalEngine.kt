@@ -49,6 +49,10 @@ class TerminalEngine(
                     output("  touch <file>     Create empty file"),
                     output("  mkdir <dir>      Create directory"),
                     output("  rm <path>        Delete file or directory"),
+                    output("  cp <src> <dst>   Copy file or directory inside workspace"),
+                    output("  mv <src> <dst>   Move or rename inside workspace"),
+                    output("  which <bin>      Probe whether a native binary exists"),
+                    output("  runtimes         Probe device ABIs, memory, and CLI tools"),
                     output("  echo <text>      Print text or expand \$VAR"),
                     output("  grep <pat> [dir] Search text across workspace files"),
                     output("  find [pattern]   List matching workspace files"),
@@ -56,11 +60,11 @@ class TerminalEngine(
                     output("  head <file>      Show first 10 lines"),
                     output("  tail <file>      Show last 10 lines"),
                     output("  env / export     View or set environment variables"),
-                    output("  git <cmd>        init, status, add ., commit -m, branch, log"),
+                    output("  git <cmd>        init, status, add, commit, branch, checkout, merge, restore, log, stash, pop"),
                     output("  history          Show command history"),
                     output("  date / whoami    Basic utilities"),
                     output("  clear            Clear terminal output"),
-                    output("Other commands execute via Android /system/bin/sh (8s timeout)."),
+                    output("Other commands execute via Android /system/bin/sh (10s timeout)."),
                 )
             )
             "pwd" -> TerminalCommandResult(
@@ -170,6 +174,64 @@ class TerminalEngine(
                     gitMutated = ok,
                 )
             }
+            "cp" -> {
+                val srcArg = args.getOrNull(0)
+                val dstArg = args.getOrNull(1)
+                if (srcArg == null || dstArg == null) {
+                    return TerminalCommandResult(listOf(error("Usage: cp <src> <dst>")))
+                }
+                val ok = runCatching {
+                    val src = workspaceRepo.resolveSafe(workspaceRoot, joinRel(session.cwdRelative, srcArg))
+                    val dst = workspaceRepo.resolveSafe(workspaceRoot, joinRel(session.cwdRelative, dstArg))
+                    if (!src.exists()) return@runCatching false
+                    dst.parentFile?.mkdirs()
+                    if (src.isDirectory) src.copyRecursively(dst, overwrite = true) else src.copyTo(dst, overwrite = true)
+                    true
+                }.getOrDefault(false)
+                TerminalCommandResult(
+                    if (ok) listOf(output("Copied $srcArg -> $dstArg")) else listOf(error("cp: failed for '$srcArg' -> '$dstArg'")),
+                    workspaceMutated = ok,
+                    gitMutated = ok,
+                )
+            }
+            "mv" -> {
+                val srcArg = args.getOrNull(0)
+                val dstArg = args.getOrNull(1)
+                if (srcArg == null || dstArg == null) {
+                    return TerminalCommandResult(listOf(error("Usage: mv <src> <dst>")))
+                }
+                val ok = runCatching {
+                    val src = workspaceRepo.resolveSafe(workspaceRoot, joinRel(session.cwdRelative, srcArg))
+                    val dst = workspaceRepo.resolveSafe(workspaceRoot, joinRel(session.cwdRelative, dstArg))
+                    if (!src.exists()) return@runCatching false
+                    dst.parentFile?.mkdirs()
+                    src.renameTo(dst)
+                }.getOrDefault(false)
+                TerminalCommandResult(
+                    if (ok) listOf(output("Moved $srcArg -> $dstArg")) else listOf(error("mv: failed for '$srcArg' -> '$dstArg'")),
+                    workspaceMutated = ok,
+                    gitMutated = ok,
+                )
+            }
+            "which" -> {
+                val bin = args.firstOrNull() ?: return TerminalCommandResult(listOf(error("Usage: which <binary>")))
+                val found = ToolchainManager.findBinary(bin)
+                TerminalCommandResult(
+                    if (found != null) listOf(output(found)) else listOf(error("which: no '$bin' in device PATH"))
+                )
+            }
+            "runtimes" -> {
+                val report = ToolchainManager.probe(workspaceRoot.parentFile)
+                val header = listOf(
+                    system("ABI: ${report.abis} | API ${report.androidApi} | Heap: ${report.maxHeapMb} MB | Free: ${report.freeStorageMb} MB"),
+                )
+                val toolLines = report.tools.map { t ->
+                    val status = if (t.installed) "[OK]" else "[--]"
+                    if (t.installed) output("  $status ${t.name.padEnd(14)} ${t.path}")
+                    else system("  $status ${t.name.padEnd(14)} ${t.detail}")
+                }
+                TerminalCommandResult(header + toolLines)
+            }
             "grep" -> {
                 val pat = args.firstOrNull() ?: return TerminalCommandResult(listOf(error("Usage: grep <pattern>")))
                 val hits = workspaceRepo.searchInWorkspace(workspaceRoot, pat, caseSensitive = false, maxHits = 60)
@@ -213,21 +275,31 @@ class TerminalEngine(
         }
     }
 
+    @Volatile
+    private var activeProcess: Process? = null
+
+    fun cancelActiveProcess(): Boolean {
+        val proc = activeProcess ?: return false
+        proc.destroyForcibly()
+        activeProcess = null
+        return true
+    }
+
     private fun runGitCommand(workspaceRoot: File, args: List<String>): TerminalCommandResult {
         val sub = args.firstOrNull() ?: return TerminalCommandResult(
-            listOf(output("usage: git <init|status|add .|commit -m \"msg\"|branch [name]|checkout <name>|log|stash|pop>"))
+            listOf(output("usage: git <init|status|add .|commit -m \"msg\"|branch [name]|checkout <name>|merge <branch>|restore <file>|log|stash|pop>"))
         )
         return when (sub) {
             "init" -> {
                 gitRepo.init(workspaceRoot)
-                TerminalCommandResult(listOf(output("Initialized VSCodroid Git repository in .vscodroid_git/")), gitMutated = true)
+                TerminalCommandResult(listOf(output("Initialized VSCodroid local Git snapshot store (.vscodroid_git/).")), gitMutated = true)
             }
             "status" -> {
                 val state = gitRepo.loadState(workspaceRoot)
                 if (!state.initialized) {
                     TerminalCommandResult(listOf(error("fatal: not a git repository. Run 'git init'.")))
                 } else {
-                    val lines = mutableListOf(output("On branch ${state.currentBranch}"))
+                    val lines = mutableListOf(output("On branch ${state.currentBranch} [local snapshot engine]"))
                     if (state.changes.isEmpty()) {
                         lines.add(output("nothing to commit, working tree clean"))
                     } else {
@@ -285,6 +357,24 @@ class TerminalEngine(
                     gitMutated = ok,
                 )
             }
+            "merge" -> {
+                val source = args.getOrNull(1) ?: return TerminalCommandResult(listOf(error("Usage: git merge <branch>")))
+                val result = gitRepo.mergeBranch(workspaceRoot, source)
+                TerminalCommandResult(
+                    lines = listOf(if (result.conflicts > 0) error(result.summary) else output(result.summary)),
+                    workspaceMutated = result.updatedFiles > 0 || result.conflicts > 0,
+                    gitMutated = true,
+                )
+            }
+            "restore" -> {
+                val target = args.getOrNull(1) ?: return TerminalCommandResult(listOf(error("Usage: git restore <file>")))
+                val ok = gitRepo.restoreFile(workspaceRoot, target)
+                TerminalCommandResult(
+                    if (ok) listOf(output("Restored $target from HEAD")) else listOf(error("No HEAD snapshot for '$target'")),
+                    workspaceMutated = ok,
+                    gitMutated = ok,
+                )
+            }
             "log" -> {
                 val state = gitRepo.loadState(workspaceRoot)
                 if (state.commits.isEmpty()) {
@@ -321,29 +411,58 @@ class TerminalEngine(
         try {
             val pb = ProcessBuilder("/system/bin/sh", "-c", command)
                 .directory(cwd)
-                .redirectErrorStream(true)
+                .redirectErrorStream(false)
             pb.environment().putAll(envVars)
             val process = pb.start()
-            val finished = process.waitFor(8, TimeUnit.SECONDS)
+            activeProcess = process
+
+            val stdoutBuf = StringBuilder()
+            val stderrBuf = StringBuilder()
+            val outThread = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().use { r ->
+                        val c = CharArray(32_768)
+                        val n = r.read(c)
+                        if (n > 0) stdoutBuf.append(c, 0, n)
+                    }
+                }
+            }
+            val errThread = Thread {
+                runCatching {
+                    process.errorStream.bufferedReader().use { r ->
+                        val c = CharArray(16_384)
+                        val n = r.read(c)
+                        if (n > 0) stderrBuf.append(c, 0, n)
+                    }
+                }
+            }
+            outThread.start()
+            errThread.start()
+
+            val finished = process.waitFor(10, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
-                return@withContext TerminalCommandResult(listOf(error("Command timed out after 8s.")))
+                activeProcess = null
+                return@withContext TerminalCommandResult(listOf(error("Command timed out after 10s.")))
             }
-            val raw = process.inputStream.bufferedReader().use { reader ->
-                val chars = CharArray(32_768)
-                val count = reader.read(chars)
-                if (count > 0) String(chars, 0, count) else ""
+            outThread.join(1000)
+            errThread.join(1000)
+            activeProcess = null
+
+            val resultLines = mutableListOf<TerminalLine>()
+            val outText = SecurityGuards.redactSecrets(stdoutBuf.toString().trimEnd())
+            val errText = SecurityGuards.redactSecrets(stderrBuf.toString().trimEnd())
+            if (outText.isNotEmpty()) {
+                outText.split('\n').take(100).forEach { resultLines.add(output(it)) }
             }
-            val lines = raw.trimEnd().split('\n')
-                .filter { it.isNotEmpty() || raw.isBlank() }
-                .take(120)
-                .map {
-                    if (process.exitValue() == 0) output(it) else error(it)
-                }
-            TerminalCommandResult(
-                if (lines.isEmpty()) listOf(system("(exit ${process.exitValue()})")) else lines
-            )
+            if (errText.isNotEmpty()) {
+                errText.split('\n').take(60).forEach { resultLines.add(error(it)) }
+            }
+            val exitCode = process.exitValue()
+            resultLines.add(system("[exit $exitCode]"))
+            TerminalCommandResult(resultLines)
         } catch (e: Exception) {
+            activeProcess = null
             TerminalCommandResult(listOf(error("Shell error: ${e.message ?: "unavailable"}")))
         }
     }
