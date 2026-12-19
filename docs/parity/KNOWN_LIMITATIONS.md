@@ -1,0 +1,8 @@
+# Known Limitations & Honest Disclosure
+
+1. **Standalone Compose IDE vs. Upstream Node.js Code-OSS Server**: This build environment compiles a single Kotlin/Jetpack Compose Android APK. It cannot clone `rmyndharis/VSCodroid` or bundle ARM64 Node.js/Python/GCC/Code-OSS server tarballs. All implemented IDE features are genuine Kotlin engines executing real file I/O, diffs, diagnostics, tasks, and shell commands.
+2. **AI Coding Assistant (Firebase Declined)**: The user declined Firebase AI Logic setup. Per security and platform policy, no API keys are hardcoded and no direct Gemini REST client is embedded. All AI requests route through `AiRepository` backed by `PlaceholderAiRepository`, returning clearly labeled sample responses with an in-app notice that connecting live Gemini requires enabling Firebase AI Logic.
+3. **Native Compilers & Language Servers**: `python3`, `node`, `rustc`, `go`, `clang`, `gradle`, and `git` are not bundled in the template APK. Full LSP diagnostics (`pylance`, `clangd`, `tsserver`) and remote Git SSH push/pull require an ARM64 toolchain asset pack or Termux/remote host.
+4. **Full PTY / tmux**: Android's sandboxed `/system/bin/sh` runs non-interactive commands via `ProcessBuilder` with timeout protection. Interactive full-screen curses tools (`vim`, `htop`, `tmux`) require a native `libpty.so` JNI library.
+5. **Microsoft Marketplace Restrictions**: The proprietary Microsoft VS Code Marketplace is legally restricted to official Microsoft VS Code builds. Extension browsing targets the open **Open VSX** registry (`https://open-vsx.org`).
+6. **Hardware Device Testing**: No physical Android device or ADB bridge is available in this container. Verification uses Gradle compilation and local JVM unit tests.

@@ -1,0 +1,6 @@
+{
+  "name": "VSCodroid",
+  "description": "VS Code-class Android IDE with multi-file editor, terminal shell, Git workflow, build tasks, extension compatibility matrix, and high-thinking Gemini AI coding assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

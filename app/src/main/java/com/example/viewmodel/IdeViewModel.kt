@@ -1,0 +1,942 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AiRepository
+import com.example.data.CodeFormatter
+import com.example.data.DiagnosticsEngine
+import com.example.data.DiffEngine
+import com.example.data.ExtensionRepository
+import com.example.data.GitRepository
+import com.example.data.PlaceholderAiRepository
+import com.example.data.SettingsStore
+import com.example.data.SymbolExtractor
+import com.example.data.TaskRunner
+import com.example.data.TerminalEngine
+import com.example.data.WorkspaceRepository
+import com.example.model.ActivityTab
+import com.example.model.AiMessage
+import com.example.model.AiUiState
+import com.example.model.BottomTab
+import com.example.model.DebugFrame
+import com.example.model.DebugState
+import com.example.model.Diagnostic
+import com.example.model.DiffLine
+import com.example.model.IdeCommand
+import com.example.model.IdeSettings
+import com.example.model.IdeUiState
+import com.example.model.LanguageId
+import com.example.model.LaunchConfig
+import com.example.model.OpenTab
+import com.example.model.TaskConfig
+import com.example.model.TerminalLine
+import com.example.model.TerminalLineKind
+import com.example.model.TerminalSession
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+
+class IdeViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val settingsStore = SettingsStore(application)
+    private val workspaceRepo = WorkspaceRepository.forContext(application)
+    private val gitRepo = GitRepository(workspaceRepo)
+    private val terminalEngine = TerminalEngine(workspaceRepo, gitRepo)
+    private val taskRunner = TaskRunner(workspaceRepo)
+    private val extensionRepo = ExtensionRepository()
+    val aiRepository: AiRepository = PlaceholderAiRepository()
+
+    private val _uiState = MutableStateFlow(IdeUiState())
+    val uiState: StateFlow<IdeUiState> = _uiState.asStateFlow()
+
+    private val initialCommands = listOf(
+        IdeCommand("cmd_save", "File: Save Active File", "File", "Ctrl+S"),
+        IdeCommand("cmd_save_all", "File: Save All", "File"),
+        IdeCommand("cmd_new_file", "File: New File…", "File"),
+        IdeCommand("cmd_quick_open", "Go to File…", "Navigation", "Ctrl+P"),
+        IdeCommand("cmd_find", "Find / Replace in File", "Edit", "Ctrl+F"),
+        IdeCommand("cmd_format", "Format Document", "Edit", "Shift+Alt+F"),
+        IdeCommand("cmd_undo", "Undo", "Edit", "Ctrl+Z"),
+        IdeCommand("cmd_redo", "Redo", "Edit", "Ctrl+Y"),
+        IdeCommand("cmd_toggle_sidebar", "View: Toggle Primary Side Bar", "View", "Ctrl+B"),
+        IdeCommand("cmd_toggle_panel", "View: Toggle Bottom Panel", "View", "Ctrl+J"),
+        IdeCommand("cmd_split", "View: Toggle Split Editor", "View"),
+        IdeCommand("cmd_preview", "View: Toggle Markdown/HTML Preview", "View"),
+        IdeCommand("cmd_diff", "Git: Toggle Diff vs HEAD", "Git"),
+        IdeCommand("cmd_git_init", "Git: Initialize Repository", "Git"),
+        IdeCommand("cmd_git_stage_all", "Git: Stage All Changes", "Git"),
+        IdeCommand("cmd_run_diag", "Tasks: Scan Workspace Diagnostics", "Tasks"),
+        IdeCommand("cmd_run_tests", "Test: Run Workspace Tests", "Test"),
+        IdeCommand("cmd_new_term", "Terminal: Create New Terminal", "Terminal"),
+        IdeCommand("cmd_theme_dark", "Preferences: Theme — Dark+", "Theme"),
+        IdeCommand("cmd_theme_tokyo", "Preferences: Theme — Tokyo Night", "Theme"),
+        IdeCommand("cmd_theme_nord", "Preferences: Theme — Nord", "Theme"),
+        IdeCommand("cmd_theme_onedark", "Preferences: Theme — One Dark Pro", "Theme"),
+        IdeCommand("cmd_theme_hc", "Preferences: Theme — High Contrast Dark", "Theme"),
+        IdeCommand("cmd_theme_light", "Preferences: Theme — Light+", "Theme"),
+        IdeCommand("cmd_settings", "Preferences: Open Settings", "Preferences"),
+    )
+
+    val allCommands: List<IdeCommand> = initialCommands
+
+    init {
+        val loadedSettings = settingsStore.load()
+        val workspaceRoot = workspaceRepo.ensureStarterWorkspace(loadedSettings.activeWorkspaceName)
+        if (!gitRepo.isInitialized(workspaceRoot)) {
+            gitRepo.init(workspaceRoot)
+            gitRepo.stageAll(workspaceRoot)
+            gitRepo.commit(workspaceRoot, "Initial workspace commit")
+        }
+        val firstTerminal = TerminalSession(
+            id = "term-1",
+            title = "sh #1",
+            lines = listOf(
+                TerminalLine("VSCodroid Shell — /${workspaceRoot.name}", TerminalLineKind.SYSTEM),
+                TerminalLine("Type 'help' for built-ins or run Android /system/bin/sh commands.", TerminalLineKind.SYSTEM),
+            ),
+        )
+        _uiState.update {
+            it.copy(
+                settings = loadedSettings,
+                terminalSessions = listOf(firstTerminal),
+                activeTerminalId = firstTerminal.id,
+                extensions = extensionRepo.curatedCatalog(),
+                aiMessages = listOf(
+                    AiMessage(
+                        id = "ai-welcome",
+                        role = "assistant",
+                        content = aiRepository.statusNotice,
+                        isPlaceholder = true,
+                    )
+                ),
+            )
+        }
+        reloadWorkspace(workspaceRoot, openDefaultFile = true)
+    }
+
+    private fun currentWorkspaceRoot(): File =
+        workspaceRepo.workspaceDir(_uiState.value.settings.activeWorkspaceName)
+
+    fun reloadWorkspace(workspaceRoot: File = currentWorkspaceRoot(), openDefaultFile: Boolean = false) {
+        val expanded = _uiState.value.expandedFolders
+        val tree = workspaceRepo.buildFileTree(workspaceRoot, expanded)
+        val workspaces = workspaceRepo.listWorkspaces()
+        val git = gitRepo.loadState(workspaceRoot)
+        val tasks = taskRunner.loadTasks(workspaceRoot)
+        val launches = taskRunner.loadLaunchConfigs(workspaceRoot)
+        val diagnostics = scanAllDiagnostics(workspaceRoot)
+
+        _uiState.update { state ->
+            state.copy(
+                workspaces = workspaces,
+                fileTree = tree,
+                gitState = git,
+                tasks = tasks,
+                launchConfigs = launches,
+                diagnostics = diagnostics,
+            )
+        }
+
+        if (openDefaultFile) {
+            val preferred = listOf("src/Main.kt", "app.py", "index.html", "README.md")
+                .firstOrNull { File(workspaceRoot, it).isFile }
+                ?: workspaceRepo.listAllFiles(workspaceRoot).firstOrNull()
+            if (preferred != null) openFile(preferred)
+        }
+    }
+
+    private fun scanAllDiagnostics(workspaceRoot: File): List<Diagnostic> {
+        val all = mutableListOf<Diagnostic>()
+        workspaceRepo.listAllFiles(workspaceRoot).take(50).forEach { rel ->
+            val content = workspaceRepo.readFile(workspaceRoot, rel)
+            val lang = LanguageId.fromFileName(rel)
+            all.addAll(DiagnosticsEngine.analyzeFile(rel, content, lang))
+        }
+        return all
+    }
+
+    fun selectActivityTab(tab: ActivityTab) {
+        _uiState.update { state ->
+            if (state.activeActivityTab == tab && state.sidebarVisible) {
+                state.copy(sidebarVisible = false)
+            } else {
+                state.copy(activeActivityTab = tab, sidebarVisible = true)
+            }
+        }
+    }
+
+    fun toggleSidebar() {
+        _uiState.update { it.copy(sidebarVisible = !it.sidebarVisible) }
+    }
+
+    fun toggleBottomPanel(tab: BottomTab? = null) {
+        _uiState.update { state ->
+            if (tab != null) {
+                if (state.activeBottomTab == tab && state.bottomPanelVisible) {
+                    state.copy(bottomPanelVisible = false)
+                } else {
+                    state.copy(bottomPanelVisible = true, activeBottomTab = tab)
+                }
+            } else {
+                state.copy(bottomPanelVisible = !state.bottomPanelVisible)
+            }
+        }
+    }
+
+    fun toggleFolder(relativePath: String) {
+        val expanded = _uiState.value.expandedFolders.toMutableSet()
+        if (!expanded.add(relativePath)) expanded.remove(relativePath)
+        val tree = workspaceRepo.buildFileTree(currentWorkspaceRoot(), expanded)
+        _uiState.update { it.copy(expandedFolders = expanded, fileTree = tree) }
+    }
+
+    fun openFile(relativePath: String, jumpToLine: Int? = null) {
+        val root = currentWorkspaceRoot()
+        val existing = _uiState.value.openTabs.firstOrNull { it.relativePath == relativePath }
+        if (existing != null) {
+            val symbols = SymbolExtractor.extract(existing.content, existing.language)
+            _uiState.update { state ->
+                state.copy(
+                    activeTabPath = relativePath,
+                    activeSymbols = symbols,
+                    openTabs = if (jumpToLine != null) {
+                        state.openTabs.map {
+                            if (it.relativePath == relativePath) it.copy(cursorLine = jumpToLine, cursorCol = 1) else it
+                        }
+                    } else state.openTabs,
+                )
+            }
+            return
+        }
+        val content = workspaceRepo.readFile(root, relativePath)
+        val lang = LanguageId.fromFileName(relativePath)
+        val tab = OpenTab(
+            relativePath = relativePath,
+            name = relativePath.substringAfterLast('/'),
+            content = content,
+            savedContent = content,
+            language = lang,
+            cursorLine = jumpToLine ?: 1,
+        )
+        val symbols = SymbolExtractor.extract(content, lang)
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs + tab,
+                activeTabPath = relativePath,
+                activeSymbols = symbols,
+            )
+        }
+    }
+
+    fun closeTab(relativePath: String) {
+        _uiState.update { state ->
+            val target = state.openTabs.firstOrNull { it.relativePath == relativePath }
+            if (target != null && target.isDirty && state.settings.autoSave) {
+                workspaceRepo.writeFile(currentWorkspaceRoot(), relativePath, target.content)
+            }
+            val remaining = state.openTabs.filterNot { it.relativePath == relativePath }
+            val nextActive = if (state.activeTabPath == relativePath) remaining.lastOrNull()?.relativePath else state.activeTabPath
+            val nextSplit = if (state.splitTabPath == relativePath) null else state.splitTabPath
+            val activeTab = remaining.firstOrNull { it.relativePath == nextActive }
+            state.copy(
+                openTabs = remaining,
+                activeTabPath = nextActive,
+                splitTabPath = nextSplit,
+                activeSymbols = activeTab?.let { SymbolExtractor.extract(it.content, it.language) }.orEmpty(),
+            )
+        }
+        refreshDiagnosticsAndGit()
+    }
+
+    fun toggleSplitEditor() {
+        _uiState.update { state ->
+            if (state.splitTabPath != null) {
+                state.copy(splitTabPath = null)
+            } else {
+                val other = state.openTabs.firstOrNull { it.relativePath != state.activeTabPath }?.relativePath
+                    ?: state.activeTabPath
+                state.copy(splitTabPath = other)
+            }
+        }
+    }
+
+    fun updateTabContent(relativePath: String, newContent: String, cursorLine: Int = 1, cursorCol: Int = 1) {
+        val root = currentWorkspaceRoot()
+        _uiState.update { state ->
+            val updatedTabs = state.openTabs.map { tab ->
+                if (tab.relativePath != relativePath) tab
+                else {
+                    val pushUndo = tab.content != newContent
+                    val nextUndo = if (pushUndo) (tab.undoStack + tab.content).takeLast(60) else tab.undoStack
+                    val saved = if (state.settings.autoSave) {
+                        workspaceRepo.writeFile(root, relativePath, newContent)
+                        newContent
+                    } else tab.savedContent
+                    tab.copy(
+                        content = newContent,
+                        savedContent = saved,
+                        cursorLine = cursorLine,
+                        cursorCol = cursorCol,
+                        undoStack = nextUndo,
+                        redoStack = if (pushUndo) emptyList() else tab.redoStack,
+                    )
+                }
+            }
+            val activeTab = updatedTabs.firstOrNull { it.relativePath == state.activeTabPath }
+            val symbols = if (activeTab != null && activeTab.relativePath == relativePath) {
+                SymbolExtractor.extract(newContent, activeTab.language)
+            } else state.activeSymbols
+            val fileDiags = activeTab?.let {
+                DiagnosticsEngine.analyzeFile(it.relativePath, it.content, it.language)
+            }.orEmpty()
+            val otherDiags = state.diagnostics.filterNot { it.relativePath == relativePath }
+            state.copy(
+                openTabs = updatedTabs,
+                activeSymbols = symbols,
+                diagnostics = otherDiags + fileDiags,
+                gitState = if (state.settings.autoSave) gitRepo.loadState(root) else state.gitState,
+            )
+        }
+    }
+
+    fun saveActiveFile() {
+        val tab = _uiState.value.activeTab ?: return
+        workspaceRepo.writeFile(currentWorkspaceRoot(), tab.relativePath, tab.content)
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map {
+                    if (it.relativePath == tab.relativePath) it.copy(savedContent = it.content) else it
+                },
+                snackbarMessage = "Saved ${tab.name}",
+            )
+        }
+        refreshDiagnosticsAndGit()
+    }
+
+    fun saveAllFiles() {
+        val root = currentWorkspaceRoot()
+        _uiState.value.openTabs.forEach { tab ->
+            if (tab.isDirty) workspaceRepo.writeFile(root, tab.relativePath, tab.content)
+        }
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map { it.copy(savedContent = it.content) },
+                snackbarMessage = "Saved all open files",
+            )
+        }
+        refreshDiagnosticsAndGit()
+    }
+
+    fun undoActive() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.undoStack.isEmpty()) return
+        val previous = tab.undoStack.last()
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map {
+                    if (it.relativePath == tab.relativePath) {
+                        it.copy(
+                            content = previous,
+                            undoStack = it.undoStack.dropLast(1),
+                            redoStack = (it.redoStack + it.content).takeLast(60),
+                        )
+                    } else it
+                }
+            )
+        }
+    }
+
+    fun redoActive() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.redoStack.isEmpty()) return
+        val next = tab.redoStack.last()
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map {
+                    if (it.relativePath == tab.relativePath) {
+                        it.copy(
+                            content = next,
+                            undoStack = (it.undoStack + it.content).takeLast(60),
+                            redoStack = it.redoStack.dropLast(1),
+                        )
+                    } else it
+                }
+            )
+        }
+    }
+
+    fun formatActiveFile() {
+        val tab = _uiState.value.activeTab ?: return
+        val formatted = CodeFormatter.format(tab.content, tab.language, _uiState.value.settings.tabSize)
+        if (formatted != tab.content) {
+            updateTabContent(tab.relativePath, formatted, tab.cursorLine, tab.cursorCol)
+            postMessage("Formatted ${tab.name}")
+        } else {
+            postMessage("${tab.name} is already formatted")
+        }
+    }
+
+    fun applyQuickFix(diagnostic: Diagnostic) {
+        openFile(diagnostic.relativePath, diagnostic.line)
+        val tab = _uiState.value.openTabs.firstOrNull { it.relativePath == diagnostic.relativePath } ?: return
+        val fixed = when (diagnostic.code) {
+            "STYLE001" -> CodeFormatter.trimTrailingWhitespace(tab.content)
+            "JSON001" -> CodeFormatter.format(tab.content, LanguageId.JSON, _uiState.value.settings.tabSize)
+            else -> tab.content
+        }
+        if (fixed != tab.content) {
+            updateTabContent(tab.relativePath, fixed, diagnostic.line, 1)
+            postMessage("Applied quick fix: ${diagnostic.quickFixLabel ?: diagnostic.code}")
+        }
+    }
+
+    fun insertSnippetAtEnd(snippet: String) {
+        val tab = _uiState.value.activeTab ?: return
+        updateTabContent(tab.relativePath, tab.content + snippet, tab.cursorLine, tab.cursorCol + snippet.length)
+    }
+
+    fun toggleDiffForActive() {
+        val tab = _uiState.value.activeTab ?: return
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map {
+                    if (it.relativePath == tab.relativePath) it.copy(showDiff = !it.showDiff, showPreview = false) else it
+                }
+            )
+        }
+    }
+
+    fun togglePreviewForActive() {
+        val tab = _uiState.value.activeTab ?: return
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map {
+                    if (it.relativePath == tab.relativePath) it.copy(showPreview = !it.showPreview, showDiff = false) else it
+                }
+            )
+        }
+    }
+
+    fun toggleBreakpoint(relativePath: String, line: Int) {
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map { tab ->
+                    if (tab.relativePath != relativePath) tab
+                    else {
+                        val next = tab.breakpoints.toMutableSet()
+                        if (!next.add(line)) next.remove(line)
+                        tab.copy(breakpoints = next)
+                    }
+                }
+            )
+        }
+    }
+
+    fun getDiffForTab(tab: OpenTab): List<com.example.model.DiffLine> {
+        val head = gitRepo.headContent(currentWorkspaceRoot(), tab.relativePath)
+        return DiffEngine.diff(head, tab.content)
+    }
+
+    // Find & Replace
+    fun setFindVisible(visible: Boolean) {
+        _uiState.update { it.copy(findVisible = visible) }
+    }
+
+    fun setFindQuery(query: String) {
+        _uiState.update { it.copy(findQuery = query) }
+    }
+
+    fun setReplaceQuery(query: String) {
+        _uiState.update { it.copy(replaceQuery = query) }
+    }
+
+    fun replaceAllInActive() {
+        val state = _uiState.value
+        val tab = state.activeTab ?: return
+        if (state.findQuery.isEmpty()) return
+        val count = tab.content.split(state.findQuery).size - 1
+        if (count > 0) {
+            val replaced = tab.content.replace(state.findQuery, state.replaceQuery)
+            updateTabContent(tab.relativePath, replaced, tab.cursorLine, tab.cursorCol)
+            postMessage("Replaced $count occurrence(s)")
+        } else {
+            postMessage("No matches for '${state.findQuery}'")
+        }
+    }
+
+    // Workspace Search
+    fun updateSearchQuery(query: String) {
+        val hits = workspaceRepo.searchInWorkspace(
+            currentWorkspaceRoot(),
+            query,
+            _uiState.value.searchCaseSensitive,
+        )
+        _uiState.update { it.copy(searchQuery = query, searchResults = hits) }
+    }
+
+    fun toggleSearchCaseSensitive() {
+        val next = !_uiState.value.searchCaseSensitive
+        val hits = workspaceRepo.searchInWorkspace(currentWorkspaceRoot(), _uiState.value.searchQuery, next)
+        _uiState.update { it.copy(searchCaseSensitive = next, searchResults = hits) }
+    }
+
+    // File CRUD
+    fun createFile(relativePath: String) {
+        val ok = runCatching {
+            workspaceRepo.createFile(currentWorkspaceRoot(), relativePath, "")
+        }.getOrDefault(false)
+        if (ok) {
+            reloadWorkspace()
+            openFile(relativePath)
+            postMessage("Created $relativePath")
+        } else {
+            postMessage("Could not create $relativePath")
+        }
+    }
+
+    fun createFolder(relativePath: String) {
+        val ok = runCatching {
+            workspaceRepo.createDirectory(currentWorkspaceRoot(), relativePath)
+        }.getOrDefault(false)
+        if (ok) {
+            _uiState.update { it.copy(expandedFolders = it.expandedFolders + relativePath) }
+            reloadWorkspace()
+            postMessage("Created folder $relativePath")
+        } else {
+            postMessage("Could not create folder $relativePath")
+        }
+    }
+
+    fun deleteFileOrFolder(relativePath: String) {
+        val ok = runCatching {
+            workspaceRepo.deletePath(currentWorkspaceRoot(), relativePath)
+        }.getOrDefault(false)
+        if (ok) {
+            closeTab(relativePath)
+            reloadWorkspace()
+            postMessage("Deleted $relativePath")
+        }
+    }
+
+    fun switchWorkspace(name: String) {
+        val root = workspaceRepo.ensureStarterWorkspace(name)
+        val recent = (listOf(name) + _uiState.value.settings.recentWorkspaces).distinct().take(12)
+        val nextSettings = _uiState.value.settings.copy(activeWorkspaceName = name, recentWorkspaces = recent)
+        settingsStore.save(nextSettings)
+        _uiState.update {
+            it.copy(
+                settings = nextSettings,
+                openTabs = emptyList(),
+                activeTabPath = null,
+                splitTabPath = null,
+            )
+        }
+        reloadWorkspace(root, openDefaultFile = true)
+        postMessage("Opened workspace: $name")
+    }
+
+    fun createNewWorkspace(name: String, template: String) {
+        val safe = name.trim().replace(Regex("[^a-zA-Z0-9._-]"), "-")
+        if (safe.isBlank()) return
+        workspaceRepo.createWorkspace(safe, template)
+        switchWorkspace(safe)
+    }
+
+    fun importSafFolder(uri: Uri) {
+        viewModelScope.launch {
+            val imported = workspaceRepo.importFromSafTree(getApplication(), uri)
+            if (imported != null) {
+                switchWorkspace(imported.name)
+                postMessage("Imported SAF folder: ${imported.name}")
+            } else {
+                postMessage("Unable to import folder")
+            }
+        }
+    }
+
+    // Git actions
+    fun gitInit() {
+        val state = gitRepo.init(currentWorkspaceRoot())
+        _uiState.update { it.copy(gitState = state, snackbarMessage = "Initialized Git repository") }
+    }
+
+    fun gitToggleStage(relativePath: String, staged: Boolean) {
+        val root = currentWorkspaceRoot()
+        if (staged) gitRepo.unstageFile(root, relativePath) else gitRepo.stageFile(root, relativePath)
+        _uiState.update { it.copy(gitState = gitRepo.loadState(root)) }
+    }
+
+    fun gitStageAll() {
+        val root = currentWorkspaceRoot()
+        gitRepo.stageAll(root)
+        _uiState.update { it.copy(gitState = gitRepo.loadState(root), snackbarMessage = "Staged all changes") }
+    }
+
+    fun updateCommitMessage(msg: String) {
+        _uiState.update { it.copy(commitMessage = msg) }
+    }
+
+    fun gitCommit() {
+        val msg = _uiState.value.commitMessage
+        val root = currentWorkspaceRoot()
+        val commit = gitRepo.commit(root, msg)
+        if (commit != null) {
+            appendOutput("[git] Committed ${commit.hash}: ${commit.message}")
+            _uiState.update {
+                it.copy(
+                    gitState = gitRepo.loadState(root),
+                    commitMessage = "",
+                    snackbarMessage = "Committed ${commit.hash}",
+                )
+            }
+        } else {
+            postMessage("Stage at least one file and enter a commit message")
+        }
+    }
+
+    fun gitCreateBranch(name: String) {
+        val root = currentWorkspaceRoot()
+        if (gitRepo.createBranch(root, name)) {
+            _uiState.update { it.copy(gitState = gitRepo.loadState(root), snackbarMessage = "Switched to branch $name") }
+        }
+    }
+
+    fun gitCheckoutBranch(name: String) {
+        val root = currentWorkspaceRoot()
+        if (gitRepo.checkoutBranch(root, name)) {
+            _uiState.update { it.copy(gitState = gitRepo.loadState(root), snackbarMessage = "Checked out $name") }
+        }
+    }
+
+    fun gitStash() {
+        val root = currentWorkspaceRoot()
+        if (gitRepo.stash(root)) {
+            reloadWorkspace(root)
+            postMessage("Stashed working changes")
+        } else {
+            postMessage("Nothing to stash")
+        }
+    }
+
+    fun gitPopStash() {
+        val root = currentWorkspaceRoot()
+        if (gitRepo.popStash(root)) {
+            reloadWorkspace(root)
+            postMessage("Restored stash")
+        } else {
+            postMessage("No stashes available")
+        }
+    }
+
+    // Terminal
+    fun createTerminalSession() {
+        val count = _uiState.value.terminalSessions.size + 1
+        val id = "term-${UUID.randomUUID().toString().take(6)}"
+        val session = TerminalSession(
+            id = id,
+            title = "sh #$count",
+            lines = listOf(TerminalLine("Started new shell session ($id)", TerminalLineKind.SYSTEM)),
+        )
+        _uiState.update {
+            it.copy(
+                terminalSessions = it.terminalSessions + session,
+                activeTerminalId = id,
+                bottomPanelVisible = true,
+                activeBottomTab = BottomTab.TERMINAL,
+            )
+        }
+    }
+
+    fun selectTerminal(id: String) {
+        _uiState.update { it.copy(activeTerminalId = id) }
+    }
+
+    fun closeTerminal(id: String) {
+        _uiState.update { state ->
+            if (state.terminalSessions.size <= 1) return@update state
+            val next = state.terminalSessions.filterNot { it.id == id }
+            state.copy(
+                terminalSessions = next,
+                activeTerminalId = if (state.activeTerminalId == id) next.last().id else state.activeTerminalId,
+            )
+        }
+    }
+
+    fun runTerminalCommand(rawCommand: String) {
+        val active = _uiState.value.activeTerminal ?: return
+        val cmd = rawCommand.trim()
+        if (cmd.isEmpty()) return
+        val promptPrefix = if (active.cwdRelative.isBlank()) "$ " else "${active.cwdRelative} $ "
+        viewModelScope.launch {
+            val result = terminalEngine.execute(active, currentWorkspaceRoot(), cmd)
+            _uiState.update { state ->
+                val updatedSessions = state.terminalSessions.map { s ->
+                    if (s.id != active.id) s
+                    else {
+                        val baseLines = if (result.clearScreen) emptyList() else {
+                            s.lines + TerminalLine("$promptPrefix$cmd", TerminalLineKind.INPUT) + result.lines
+                        }
+                        s.copy(
+                            lines = baseLines.takeLast(500),
+                            cwdRelative = result.updatedCwd ?: s.cwdRelative,
+                            envVars = result.updatedEnv ?: s.envVars,
+                            history = (s.history + cmd).takeLast(100),
+                        )
+                    }
+                }
+                state.copy(terminalSessions = updatedSessions)
+            }
+            if (result.workspaceMutated || result.gitMutated) {
+                reloadWorkspace()
+            }
+        }
+    }
+
+    // Tasks, Debug & Testing
+    fun runTask(task: TaskConfig) {
+        appendOutput("[task] Running '${task.label}' (${task.type})…")
+        when (task.type) {
+            "diagnostics" -> {
+                val issues = scanAllDiagnostics(currentWorkspaceRoot())
+                _uiState.update {
+                    it.copy(
+                        diagnostics = issues,
+                        bottomPanelVisible = true,
+                        activeBottomTab = BottomTab.PROBLEMS,
+                    )
+                }
+                appendOutput("[task] Diagnostics complete: ${issues.size} issue(s)")
+            }
+            "test" -> runAllTests()
+            else -> {
+                _uiState.update { it.copy(bottomPanelVisible = true, activeBottomTab = BottomTab.TERMINAL) }
+                runTerminalCommand(task.command)
+            }
+        }
+    }
+
+    fun runAllTests() {
+        val results = taskRunner.discoverAndRunTests(currentWorkspaceRoot())
+        val passed = results.count { it.status == com.example.model.TestStatus.PASSED }
+        appendOutput("[test] Executed ${results.size} check(s): $passed passed, ${results.size - passed} failed")
+        _uiState.update {
+            it.copy(
+                testResults = results,
+                bottomPanelVisible = true,
+                activeBottomTab = BottomTab.TESTS,
+            )
+        }
+    }
+
+    fun startDebugSession(config: LaunchConfig) {
+        val tab = _uiState.value.openTabs.firstOrNull { it.relativePath == config.program }
+            ?: run {
+                openFile(config.program)
+                _uiState.value.activeTab
+            }
+        val content = tab?.content.orEmpty()
+        val lines = content.split('\n')
+        val firstBp = tab?.breakpoints?.minOrNull() ?: lines.indexOfFirst { it.contains("fun ") || it.contains("def ") }.takeIf { it >= 0 }?.plus(1) ?: 1
+        val symbols = SymbolExtractor.extract(content, tab?.language ?: LanguageId.PLAIN)
+        val frame = DebugFrame(
+            functionName = symbols.firstOrNull { it.line <= firstBp }?.name ?: "<top-level>",
+            file = config.program,
+            line = firstBp,
+            locals = mapOf(
+                "args" to config.args.joinToString(", ").ifBlank { "[]" },
+                "lineCount" to lines.size.toString(),
+                "breakpoints" to (tab?.breakpoints?.size ?: 0).toString(),
+            ),
+        )
+        _uiState.update {
+            it.copy(
+                bottomPanelVisible = true,
+                activeBottomTab = BottomTab.DEBUG_CONSOLE,
+                debugState = DebugState(
+                    isRunning = true,
+                    configName = config.name,
+                    currentLine = firstBp,
+                    callStack = listOf(frame),
+                    watchValues = mapOf("file" to config.program, "line" to "$firstBp"),
+                    traceLines = listOf(
+                        "[trace] Started '${config.name}' (static step-trace inspector)",
+                        "[trace] Paused at ${config.program}:$firstBp",
+                    ),
+                ),
+            )
+        }
+    }
+
+    fun stepDebugLine() {
+        val debug = _uiState.value.debugState
+        if (!debug.isRunning) return
+        val file = debug.callStack.firstOrNull()?.file ?: return
+        val lines = workspaceRepo.readFile(currentWorkspaceRoot(), file).split('\n')
+        val nextLine = (debug.currentLine + 1).coerceAtMost(lines.size.coerceAtLeast(1))
+        val preview = lines.getOrNull(nextLine - 1)?.trim().orEmpty()
+        _uiState.update { state ->
+            state.copy(
+                debugState = debug.copy(
+                    currentLine = nextLine,
+                    callStack = debug.callStack.mapIndexed { idx, f -> if (idx == 0) f.copy(line = nextLine) else f },
+                    watchValues = debug.watchValues + ("line" to "$nextLine") + ("expr" to preview.take(36)),
+                    traceLines = (debug.traceLines + "[step] $file:$nextLine → $preview").takeLast(80),
+                )
+            )
+        }
+    }
+
+    fun stopDebugSession() {
+        _uiState.update { it.copy(debugState = DebugState(isRunning = false, traceLines = listOf("[trace] Session stopped."))) }
+    }
+
+    // Extensions (Open VSX)
+    fun searchExtensions(query: String) {
+        _uiState.update { it.copy(extensionQuery = query, extensionLoading = true) }
+        viewModelScope.launch {
+            val res = extensionRepo.searchOpenVsx(query)
+            val installedIds = _uiState.value.extensions.filter { it.installed }.map { it.id }.toSet()
+            val merged = res.items.map { item ->
+                if (item.id in installedIds) item.copy(installed = true) else item
+            }
+            _uiState.update {
+                it.copy(
+                    extensions = merged,
+                    extensionLoading = false,
+                    extensionSourceNote = res.sourceNote,
+                )
+            }
+        }
+    }
+
+    fun toggleInstallExtension(id: String) {
+        _uiState.update { state ->
+            state.copy(
+                extensions = state.extensions.map {
+                    if (it.id == id) it.copy(installed = !it.installed, enabled = true) else it
+                }
+            )
+        }
+    }
+
+    fun toggleEnableExtension(id: String) {
+        _uiState.update { state ->
+            state.copy(
+                extensions = state.extensions.map {
+                    if (it.id == id) it.copy(enabled = !it.enabled) else it
+                }
+            )
+        }
+    }
+
+    // AI Assistant (routed through AiRepository — labeled placeholder because Firebase declined)
+    fun sendAiPrompt(prompt: String) {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) return
+        val userMsg = AiMessage("u-${UUID.randomUUID()}", "user", trimmed)
+        val active = _uiState.value.activeTab
+        _uiState.update {
+            it.copy(
+                aiMessages = it.aiMessages + userMsg,
+                aiState = AiUiState.Generating,
+            )
+        }
+        viewModelScope.launch {
+            val reply = aiRepository.ask(trimmed, active?.relativePath, active?.content)
+            val botMsg = AiMessage(
+                id = "a-${UUID.randomUUID()}",
+                role = "assistant",
+                content = reply,
+                isPlaceholder = !aiRepository.isLiveProviderEnabled,
+            )
+            _uiState.update {
+                it.copy(
+                    aiMessages = it.aiMessages + botMsg,
+                    aiState = AiUiState.Idle,
+                )
+            }
+        }
+    }
+
+    // Modifier keys for extra key row
+    fun toggleCtrl() = _uiState.update { it.copy(ctrlActive = !it.ctrlActive) }
+    fun toggleAlt() = _uiState.update { it.copy(altActive = !it.altActive) }
+    fun toggleShift() = _uiState.update { it.copy(shiftActive = !it.shiftActive) }
+
+    // Modals & Settings
+    fun setShowCommandPalette(show: Boolean) = _uiState.update { it.copy(showCommandPalette = show, showQuickOpen = false) }
+    fun setShowQuickOpen(show: Boolean) = _uiState.update { it.copy(showQuickOpen = show, showCommandPalette = false) }
+    fun setShowSettings(show: Boolean) = _uiState.update { it.copy(showSettings = show) }
+    fun clearSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }
+
+    fun updateSettings(transform: (IdeSettings) -> IdeSettings) {
+        val next = transform(_uiState.value.settings)
+        settingsStore.save(next)
+        _uiState.update { it.copy(settings = next) }
+    }
+
+    fun executeCommand(commandId: String) {
+        _uiState.update { it.copy(showCommandPalette = false) }
+        when (commandId) {
+            "cmd_save" -> saveActiveFile()
+            "cmd_save_all" -> saveAllFiles()
+            "cmd_new_file" -> createFile("untitled_${System.currentTimeMillis() % 1000}.kt")
+            "cmd_quick_open" -> setShowQuickOpen(true)
+            "cmd_find" -> setFindVisible(!_uiState.value.findVisible)
+            "cmd_format" -> formatActiveFile()
+            "cmd_undo" -> undoActive()
+            "cmd_redo" -> redoActive()
+            "cmd_toggle_sidebar" -> toggleSidebar()
+            "cmd_toggle_panel" -> toggleBottomPanel()
+            "cmd_split" -> toggleSplitEditor()
+            "cmd_preview" -> togglePreviewForActive()
+            "cmd_diff" -> toggleDiffForActive()
+            "cmd_git_init" -> gitInit()
+            "cmd_git_stage_all" -> gitStageAll()
+            "cmd_run_diag" -> runTask(TaskConfig("Scan Diagnostics", "diagnostics", "scan"))
+            "cmd_run_tests" -> runAllTests()
+            "cmd_new_term" -> createTerminalSession()
+            "cmd_theme_dark" -> updateSettings { it.copy(themeId = "dark_plus") }
+            "cmd_theme_tokyo" -> updateSettings { it.copy(themeId = "tokyo_night") }
+            "cmd_theme_nord" -> updateSettings { it.copy(themeId = "nord") }
+            "cmd_theme_onedark" -> updateSettings { it.copy(themeId = "one_dark") }
+            "cmd_theme_hc" -> updateSettings { it.copy(themeId = "high_contrast") }
+            "cmd_theme_light" -> updateSettings { it.copy(themeId = "light_plus") }
+            "cmd_settings" -> setShowSettings(true)
+        }
+    }
+
+    fun listAllWorkspaceFiles(): List<String> = workspaceRepo.listAllFiles(currentWorkspaceRoot())
+
+    fun persistOnStop() {
+        val root = currentWorkspaceRoot()
+        _uiState.value.openTabs.filter { it.isDirty }.forEach {
+            workspaceRepo.writeFile(root, it.relativePath, it.content)
+        }
+        settingsStore.save(_uiState.value.settings)
+    }
+
+    private fun refreshDiagnosticsAndGit() {
+        val root = currentWorkspaceRoot()
+        _uiState.update {
+            it.copy(
+                diagnostics = scanAllDiagnostics(root),
+                gitState = gitRepo.loadState(root),
+            )
+        }
+    }
+
+    private fun appendOutput(line: String) {
+        _uiState.update { it.copy(outputLines = (it.outputLines + line).takeLast(200)) }
+    }
+
+    private fun postMessage(msg: String) {
+        _uiState.update { it.copy(snackbarMessage = msg) }
+    }
+}
