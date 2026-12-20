@@ -48,6 +48,7 @@ import com.example.ui.components.GoToLineDialog
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.StatusBar
 import com.example.ui.components.TopCommandBar
+import com.example.ui.components.WorkstationCenterDialog
 import com.example.ui.theme.LocalIdeColors
 import com.example.ui.theme.VSCodroidTheme
 import com.example.ui.theme.idePaletteById
@@ -61,6 +62,10 @@ fun VSCodroidScreen(
 ) {
     val state = viewModel.uiState.collectAsStateWithLifecycle().value
     val toolchainReport = viewModel.toolchainReport.collectAsStateWithLifecycle().value
+    val execPolicyProbe = viewModel.execPolicyProbe.collectAsStateWithLifecycle().value
+    val gitBackend = viewModel.gitBackend.collectAsStateWithLifecycle().value
+    val workspaceSizeBytes = viewModel.workspaceSizeBytes.collectAsStateWithLifecycle().value
+    val jupyterState = viewModel.jupyterState.collectAsStateWithLifecycle().value
     val lspServers = viewModel.lspServers.collectAsStateWithLifecycle().value
     val pythonDependencies = viewModel.pythonDependencies.collectAsStateWithLifecycle().value
     val pythonAvailable = remember(toolchainReport) {
@@ -81,7 +86,7 @@ fun VSCodroidScreen(
     // Proper Android back behavior for overlays, drawer, and bottom panel
     BackHandler(
         enabled = state.showCommandPalette || state.showQuickOpen || state.showSettings ||
-            state.showGoToLine || state.showDevTools || state.findVisible
+            state.showGoToLine || state.showDevTools || state.showWorkstationCenter || state.findVisible
     ) {
         when {
             state.showCommandPalette -> viewModel.setShowCommandPalette(false)
@@ -89,6 +94,7 @@ fun VSCodroidScreen(
             state.showSettings -> viewModel.setShowSettings(false)
             state.showGoToLine -> viewModel.setShowGoToLine(false)
             state.showDevTools -> viewModel.setShowDevTools(false)
+            state.showWorkstationCenter -> viewModel.setShowWorkstationCenter(false)
             state.findVisible -> viewModel.setFindVisible(false)
         }
     }
@@ -159,6 +165,7 @@ fun VSCodroidScreen(
                         onToggleTerminal = { viewModel.toggleBottomPanel(BottomTab.TERMINAL) },
                         onRunDiagnostics = { viewModel.executeCommand("cmd_run_diag") },
                         onOpenDevTools = { viewModel.setShowDevTools(true) },
+                        onOpenWorkstationCenter = { viewModel.setShowWorkstationCenter(true) },
                     )
                     HorizontalDivider(thickness = 1.dp, color = c.border)
 
@@ -493,6 +500,33 @@ fun VSCodroidScreen(
                 },
                 onRefreshRuntimes = viewModel::refreshToolchains,
                 onDismiss = { viewModel.setShowDevTools(false) },
+            )
+        }
+
+        if (state.showWorkstationCenter) {
+            WorkstationCenterDialog(
+                toolchainReport = toolchainReport,
+                execPolicyProbe = execPolicyProbe,
+                lspServers = lspServers,
+                gitBackend = gitBackend,
+                terminalSessionCount = state.terminalSessions.size,
+                persistentPythonAlive = viewModel.isLocalPythonKernelAlive,
+                jupyterState = jupyterState,
+                extensionInstalledCount = state.extensions.count { it.installed },
+                workspaceSizeBytes = workspaceSizeBytes,
+                onRefreshHealth = viewModel::refreshToolchains,
+                onInitRealGit = viewModel::initRealGitRepository,
+                onRestartLocalPython = viewModel::restartLocalPythonKernel,
+                onConnectJupyter = viewModel::connectJupyterServer,
+                onDisconnectJupyter = viewModel::disconnectJupyterServer,
+                onInterruptJupyter = viewModel::interruptJupyterKernel,
+                onRestartJupyter = viewModel::restartJupyterKernel,
+                onOpenColab = { viewModel.openExternalBrowserUrl(com.example.data.ColabIntegration.COLAB_HOME_URL) },
+                onExportZip = {
+                    val safeName = state.settings.activeWorkspaceName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    onRequestExportZip("$safeName-backup.zip")
+                },
+                onDismiss = { viewModel.setShowWorkstationCenter(false) },
             )
         }
     }

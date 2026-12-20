@@ -318,6 +318,7 @@ data class IdeUiState(
     val showSettings: Boolean = false,
     val showGoToLine: Boolean = false,
     val showDevTools: Boolean = false,
+    val showWorkstationCenter: Boolean = false,
     val terminalRunning: Boolean = false,
     val useCrlf: Boolean = false,
     val activeToolTab: Int = 0, // 0=API Tester, 1=JSON/YAML, 2=Regex/Encode, 3=Snippets, 4=Runtimes

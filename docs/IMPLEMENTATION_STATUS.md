@@ -1,17 +1,44 @@
-# Implementation Status — VSCodroid Ultimate Workstation
+# VSCodroid — Implementation Status (Android Workstation Upgrade)
 
-| Phase | Area | Status | Notes |
-|---|---|---|---|
-| **A** | Audit & Colab/Competitor Research | COMPLETED | Grounded web research on `colab-vscode`, `google-colab-cli`, `colab-mcp`, `colabtools`, `nbformat` v4.5+, `google-colab-cli-android`, Termux, Acode, CodeAssist, AndroidIDE, Spck, LSP, Tree-sitter. |
-| **B** | Modular Native-First Architecture | COMPLETED | Documented in `PRODUCT_ARCHITECTURE.md`; clean engine separation. |
-| **C** | Professional Code Editor | COMPLETED | `TextFieldValue`, live `Ln/Col`, auto-close/indent, inline autocomplete, Go-to-Line (`Ctrl+G`), LF/CRLF, diff, preview, plus automatic `.ipynb` & dataset views. |
-| **D** | Terminal & Runtime Manager | COMPLETED | Multi-session shell (`cp`/`mv`/`which`/`runtimes`, cancel, history recall, secret redaction) + live `ToolchainManager` probe. |
-| **E** | Local Snapshot Git | COMPLETED | Clearly labeled `LOCAL SNAPSHOT GIT` (`.vscodroid_git/`), merge with conflict markers, restore, stash/pop. Native remote SSH/HTTPS Git documented as future external integration. |
-| **F** | Language Intelligence & LSP | COMPLETED | Added `LspClient.kt` JSON-RPC 2.0 `Content-Length` framing codec + honest binary probe for 9 LSP servers alongside local heuristic completion/diagnostics/Go-to-Def. |
-| **G** | Native Jupyter Notebooks | COMPLETED | Lossless `nbformat` v4.5+ `NotebookEngine.kt` + touch-friendly `NotebookWorkbench.kt` (cell CRUD/reorder/duplicate, safe outputs, Markdown preview, `.py`↔`.ipynb` conversion, honest local Python probe). |
-| **H** | Google Colab Workflow | COMPLETED | Dedicated `Notebooks & Colab` sidebar (`ActivityTab.NOTEBOOKS`), validated GitHub→Colab URL builder, external browser launch (`Intent.ACTION_VIEW`), 2 MB-capped HTTPS public GitHub `.ipynb` import. |
-| **I** | Colab CLI / MCP Remote | DOCUMENTED | Audited as external/Termux-only; never embedded or faked inside APK. |
-| **J** | Data Science & ML | COMPLETED | `DatasetEngine.kt` + `DatasetViewer.kt` (bounded 250-row CSV/TSV/JSON/JSONL sort/filter/column profiling, `requirements.txt` & `pyproject.toml` reader, ML starter notebook). |
-| **K/L** | Dev Toolkit, Extensions & AI Consent | COMPLETED | `DevUtilities.kt` (Regex tester with groups, Base64, URL encode/decode, SHA-256, YAML check), Open VSX ratings, OFF-by-default AI active-file context consent toggle (Firebase declined). |
-| **M** | Security & Performance | COMPLETED | `SECURITY_REVIEW.md` & `PERFORMANCE_REPORT.md` updated; no embedded secrets, no WebView login, capped network & dataset memory bounds. |
-| **N** | Build, Tests & Documentation | COMPLETED | `compile_applet` succeeded; `./gradlew :app:testDebugUnitTest` PASSED (**23/23**: 15 engine + 6 workstation + 1 Robolectric + 1 unit). All 9 docs written/updated under `docs/`. |
+Architecture: **Option B — Incremental Hybrid Native Android IDE** (Kotlin, Jetpack Compose, Material 3).
+Identity preserved: `namespace = "com.example"`, `applicationId = "com.aistudio.vscodroid.kxrqvn"`, `minSdk = 24`, `targetSdk = 37`, `compileSdk = 37`.
+
+## Feasibility Gates (Honest Status)
+
+| Gate | Requirement | Status | Evidence / Remaining Device Work |
+| --- | --- | --- | --- |
+| **Gate A — Terminal** | Persistent interactive session, ANSI, resize, interrupt, teardown | **JVM Verified (Stream Backend)**; Native PTY Blocked on NDK | `AnsiParser.kt` + `PersistentTerminalSession.kt` (`PtyBackend` abstraction) verified preserving shell env vars across commands. Native `forkpty()`/`openpty()` JNI cannot compile in this build container (no NDK/CMake/clang installed). |
+| **Gate B — Runtime Execution** | API 29+ W^X / `noexec` awareness, HTTPS manifest, SHA-256, safe zip, atomic rollback, smoke test | **JVM Verified**; On-Device W^X Verification Pending | `RuntimeManager.kt` probes `execve()` directly, rejects HTTP manifests, verifies SHA-256, blocks Zip Slip/absolute entries, performs atomic staging/backup/rollback, and marks `HEALTHY` only after smoke test exit code 0. On API 29+ physical devices, writable `filesDir` execution is blocked by SELinux/W^X. |
+| **Gate C — Persistent Notebook Kernel** | Cross-cell state persistence | **Verified (Local Python 3.11.2 & Remote Protocol v5.3)** | `LocalPersistentPythonKernel.kt` verified persisting variables & functions across cells (`x=40`, `add_two(x) -> 42`) and resetting cleanly. `JupyterRemoteClient.kt` implements OkHttp REST (`/api/kernels`) + WebSocket (`/api/kernels/{id}/channels`) v5.3 messaging protocol. Physical Android devices still require an external Python binary or remote Jupyter server. |
+
+## Implemented Subsystems
+
+1. **Real Git (`GitService.kt` — Eclipse JGit `5.13.3.202401111512-r`, EDL-1.0 / BSD)**
+   - Standard `.git/` repository support: `init`, `clone`, `status`, `add`, `commit`, `log`, `branch`, `checkout`, `diff`, `merge` (conflict detection), and credentialed HTTPS `fetch`/`pull`/`push`.
+   - Existing `.vscodroid_git/` engine preserved and labeled as **Local Snapshot & Recovery** fallback.
+2. **Full LSP JSON-RPC 2.0 Transport (`LspSession.kt`)**
+   - Async framing over any `InputStream`/`OutputStream`: `initialize`/`initialized`, `didOpen`/`didChange`/`didClose` with versions, `completion`, `hover`, `definition`, `references`, `publishDiagnostics` listeners, `$/cancelRequest`, `shutdown`/`exit`.
+3. **Streaming RFC-4180 CSV/TSV (`DatasetEngine.kt`)**
+   - Character-level `Reader` state machine handling quoted multiline fields, escaped `""`, CRLF/CR/LF, bounded field & row caps, and direct file streaming (`parseCsvOrTsvFromFile`).
+4. **Workstation Center UI (`WorkstationCenterDialog.kt`)**
+   - Live probe dashboard across terminal, runtimes/W^X, Git backend, LSP servers, local/remote Jupyter kernels (connect/interrupt/restart/disconnect), Colab capability matrix, storage, and ZIP backup export. No fake progress percentages.
+5. **Google Colab & AI Honesty**
+   - External browser launch only (no embedded WebView OAuth, no fake cloud runtimes).
+   - Firebase AI Logic setup was explicitly declined; AI remains a clearly labeled placeholder with opt-in context OFF by default.
+6. **CI Workflow (`.github/workflows/android-ci.yml`)**
+   - GitHub Actions workflow running `:app:testDebugUnitTest`, `:app:lintDebug`, and `:app:assembleDebug`.
+
+## Verification Results
+
+- `compile_applet` (Gradle debug build): **BUILD SUCCESSFUL**
+- `./gradlew :app:testDebugUnitTest`: **32/32 passed** (`0` failures, `0` errors, `0` skipped)
+  - `ExampleRobolectricTest`: 1
+  - `ExampleUnitTest`: 1
+  - `VSCodroidEnginesTest`: 15
+  - `VSCodroidWorkstationTest`: 6
+  - `VSCodroidWorkstationUpgradeTest`: 9
+- **Not Executed / Requires Physical Android Device or Remote Server:**
+  - Native `forkpty()` JNI build (NDK/CMake absent in container) and interactive curses apps (`vim`, `htop`).
+  - Physical Android API 29+ W^X `noexec` & `nativeLibraryDir` runtime execution test.
+  - Live remote Jupyter Server & Google Colab browser end-to-end session test.
+  - On-device TalkBack, foldable/tablet layout, and streaming emulator visual interaction tests.

@@ -40,20 +40,111 @@ object DatasetEngine {
 
     const val DEFAULT_MAX_ROWS = 250
 
-    fun parseCsvOrTsv(content: String, delimiter: Char, maxRows: Int = DEFAULT_MAX_ROWS): DatasetPreview {
-        val allLines = content.replace("\r\n", "\n").replace('\r', '\n').split('\n').filter { it.isNotEmpty() }
-        if (allLines.isEmpty()) {
+    fun parseCsvOrTsv(content: String, delimiter: Char, maxRows: Int = DEFAULT_MAX_ROWS): DatasetPreview =
+        parseCsvOrTsvReader(content.reader(), delimiter, maxRows)
+
+    fun parseCsvOrTsvFromFile(file: File, delimiter: Char, maxRows: Int = DEFAULT_MAX_ROWS): DatasetPreview {
+        if (!file.isFile) {
             return DatasetPreview(if (delimiter == '\t') "TSV" else "CSV", emptyList(), emptyList(), 0, false, emptyList())
         }
-        val headers = splitDelimitedLine(allLines.first(), delimiter)
-        val dataLines = allLines.drop(1)
-        val truncated = dataLines.size > maxRows
-        val rows = dataLines.take(maxRows).map { line ->
-            val parsed = splitDelimitedLine(line, delimiter)
-            List(headers.size) { idx -> parsed.getOrElse(idx) { "" } }
+        return file.bufferedReader(Charsets.UTF_8).use { reader ->
+            parseCsvOrTsvReader(reader, delimiter, maxRows)
+        }
+    }
+
+    /**
+     * Streaming RFC-4180 compliant CSV/TSV parser supporting quoted multiline fields,
+     * escaped double-quotes (""), CRLF/CR/LF line endings, and bounded row/field memory caps.
+     */
+    fun parseCsvOrTsvReader(
+        reader: java.io.Reader,
+        delimiter: Char,
+        maxRows: Int = DEFAULT_MAX_ROWS,
+        maxFieldChars: Int = 16_384,
+    ): DatasetPreview {
+        val format = if (delimiter == '\t') "TSV" else "CSV"
+        val headers = mutableListOf<String>()
+        val rows = mutableListOf<List<String>>()
+        val currentRow = mutableListOf<String>()
+        val field = StringBuilder()
+        var inQuotes = false
+        var headerParsed = false
+        var truncated = false
+        var chInt = reader.read()
+        var pendingChar: Int? = null
+
+        fun nextChar(): Int {
+            val p = pendingChar
+            if (p != null) {
+                pendingChar = null
+                return p
+            }
+            return reader.read()
+        }
+
+        fun commitField() {
+            currentRow.add(field.toString())
+            field.clear()
+        }
+
+        fun commitRow() {
+            if (currentRow.size == 1 && currentRow[0].isEmpty() && headerParsed) {
+                currentRow.clear()
+                return
+            }
+            if (!headerParsed) {
+                headers.addAll(currentRow)
+                headerParsed = true
+            } else if (rows.size < maxRows) {
+                rows.add(List(headers.size) { idx -> currentRow.getOrElse(idx) { "" } })
+            } else {
+                truncated = true
+            }
+            currentRow.clear()
+        }
+
+        while (chInt != -1 && !truncated) {
+            val ch = chInt.toChar()
+            when {
+                inQuotes -> {
+                    if (ch == '"') {
+                        val lookahead = nextChar()
+                        if (lookahead == '"'.code) {
+                            if (field.length < maxFieldChars) field.append('"')
+                        } else {
+                            inQuotes = false
+                            if (lookahead != -1) pendingChar = lookahead
+                        }
+                    } else {
+                        if (field.length < maxFieldChars) field.append(ch)
+                    }
+                }
+                ch == '"' -> inQuotes = true
+                ch == delimiter -> commitField()
+                ch == '\r' -> {
+                    val lookahead = nextChar()
+                    if (lookahead != '\n'.code && lookahead != -1) pendingChar = lookahead
+                    commitField()
+                    commitRow()
+                }
+                ch == '\n' -> {
+                    commitField()
+                    commitRow()
+                }
+                else -> if (field.length < maxFieldChars) field.append(ch)
+            }
+            chInt = nextChar()
+        }
+        if (!truncated && (field.isNotEmpty() || currentRow.isNotEmpty())) {
+            commitField()
+            commitRow()
+        }
+
+        if (headers.isEmpty()) {
+            return DatasetPreview(format, emptyList(), emptyList(), 0, false, emptyList())
         }
         return DatasetPreview(
-            format = if (delimiter == '\t') "TSV" else "CSV",
+            format = format,
             columns = headers,
             rows = rows,
             totalRowsScanned = rows.size,

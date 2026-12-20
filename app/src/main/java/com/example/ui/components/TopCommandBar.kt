@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
@@ -45,6 +46,7 @@ fun TopCommandBar(
     onToggleTerminal: () -> Unit,
     onRunDiagnostics: () -> Unit,
     onOpenDevTools: () -> Unit,
+    onOpenWorkstationCenter: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalIdeColors.current
@@ -144,6 +146,18 @@ fun TopCommandBar(
                 contentDescription = "Open developer tools",
                 tint = c.textSecondary,
                 modifier = Modifier.size(18.dp),
+            )
+        }
+
+        IconButton(
+            onClick = onOpenWorkstationCenter,
+            modifier = Modifier.testTag("top_workstation_center_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.HealthAndSafety,
+                contentDescription = "Open Workstation Center",
+                tint = c.accent,
+                modifier = Modifier.size(19.dp),
             )
         }
 

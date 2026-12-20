@@ -1,17 +1,15 @@
-# Release Readiness — VSCodroid
+# VSCodroid — Release Readiness Report
 
-## Verified in Cloud Build Environment
-- **Debug Compilation (`compile_applet`)**: PASSED
-- **Unit & Robolectric Test Suite (`./gradlew :app:testDebugUnitTest`)**: **PASSED (23/23 tests, 0 failures, 0 errors, 0 skipped)**
-  - `VSCodroidEnginesTest`: 15/15 passed
-  - `VSCodroidWorkstationTest`: 6/6 passed
-  - `ExampleRobolectricTest`: 1/1 passed
-  - `ExampleUnitTest`: 1/1 passed
-- **App Identity & Signing**: Preserved (`com.aistudio.vscodroid.kxrqvn`, `VSCodroid`, existing `signingConfigs` untouched, `metadata.json` `majorCapabilities` preserved).
-- **Play Policy Hygiene**: SAF-only file access (`OpenDocumentTree`, `CreateDocument`), zero broad storage permissions, external browser Colab auth.
+## Current Readiness: Beta / Engineering Preview (Option B Hybrid Native IDE)
 
-## Remaining Items Requiring Physical Device / External Environment
-- Physical Android phone/tablet QA (soft-keyboard resizing, external keyboard shortcuts, foldables, dark/light contrast, large-file/notebook scroll smoothness).
-- Live network verification of public GitHub `.ipynb` fetching and Open VSX API calls on a real device.
-- Native CLI toolchain execution (`python3`, `git` remote SSH/HTTPS, LSP binaries, Termux `google-colab-cli-android`) only if installed externally on device.
-- Production keystore signing & store submission (not executed in this environment).
+### Passing Gates (Verified in Build Container)
+- Debug APK compiles cleanly (`compile_applet` succeeded with Eclipse JGit `5.13.3` + OkHttp WebSocket + Compose M3).
+- **32/32 JVM & Robolectric unit/integration tests pass** (`0` failed, `0` errors, `0` skipped).
+- Security hygiene preserved: SAF-only storage (no broad media/storage permissions), hardened WebView preview, HTTPS enforcement for runtime downloads/Git clone/remote Jupyter, SHA-256 verification, Zip Slip/absolute path rejection, secret redaction, zero hardcoded API keys.
+- Signing config, `applicationId` (`com.aistudio.vscodroid.kxrqvn`), `namespace` (`com.example`), `minSdk 24`, and `targetSdk 37` preserved.
+
+### Remaining Work Before Production Release
+1. **NDK / Native PTY Module:** Add Android NDK + CMake to compile a `forkpty()`/`openpty()` JNI backend behind `PtyBackend` for full terminal emulation (job control, curses apps, true `SIGINT`).
+2. **Signed First-Party ARM64 Runtimes:** Package audited Python/tooling binaries via `jniLibs` (`nativeLibraryDir`) or publish signed HTTPS manifests with SHA-256 digests to satisfy API 29+ W^X restrictions.
+3. **Physical Device QA:** Run manual validation on Android 10–15+ phones and tablets for SAF import/export, remote Jupyter WebSocket reconnect, Eclipse JGit HTTPS push/pull against a real remote, Colab external browser handoff, TalkBack accessibility, and keyboard shortcuts.
+4. **Release Build Verification:** Enable/verify ProGuard/R8 rules for Eclipse JGit & OkHttp and sign release AAB with CI keystore secrets.

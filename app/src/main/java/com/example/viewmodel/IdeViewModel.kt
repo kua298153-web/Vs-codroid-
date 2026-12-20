@@ -12,15 +12,23 @@ import com.example.data.DatasetEngine
 import com.example.data.DeviceEnvironmentReport
 import com.example.data.DiagnosticsEngine
 import com.example.data.DiffEngine
+import com.example.data.ExecPolicyProbe
 import com.example.data.ExtensionRepository
+import com.example.data.GitBackendKind
 import com.example.data.GitRepository
+import com.example.data.GitService
+import com.example.data.JupyterConnectionState
+import com.example.data.JupyterRemoteClient
+import com.example.data.JupyterServerConfig
 import com.example.data.LanguageIntelligence
+import com.example.data.LocalPersistentPythonKernel
 import com.example.data.LspClient
 import com.example.data.LspServerDescriptor
 import com.example.data.NotebookCell
 import com.example.data.NotebookEngine
 import com.example.data.PlaceholderAiRepository
 import com.example.data.PythonDependency
+import com.example.data.RuntimeManager
 import com.example.data.SettingsStore
 import com.example.data.SymbolExtractor
 import com.example.data.TaskRunner
@@ -59,6 +67,13 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = SettingsStore(application)
     private val workspaceRepo = WorkspaceRepository.forContext(application)
     private val gitRepo = GitRepository(workspaceRepo)
+    private val gitService = GitService()
+    private val runtimeManager = RuntimeManager(
+        runtimesRootDir = File(application.filesDir, "runtimes"),
+        nativeLibDir = runCatching { File(application.applicationInfo.nativeLibraryDir) }.getOrNull(),
+    )
+    private val localPythonKernel = LocalPersistentPythonKernel()
+    val jupyterRemoteClient = JupyterRemoteClient()
     private val terminalEngine = TerminalEngine(workspaceRepo, gitRepo)
     private val taskRunner = TaskRunner(workspaceRepo)
     private val extensionRepo = ExtensionRepository()
@@ -71,6 +86,17 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         DeviceEnvironmentReport("probing…", android.os.Build.VERSION.SDK_INT, 0L, 0L, emptyList())
     )
     val toolchainReport: StateFlow<DeviceEnvironmentReport> = _toolchainReport.asStateFlow()
+
+    private val _execPolicyProbe = MutableStateFlow<ExecPolicyProbe?>(null)
+    val execPolicyProbe: StateFlow<ExecPolicyProbe?> = _execPolicyProbe.asStateFlow()
+
+    private val _gitBackend = MutableStateFlow(GitBackendKind.SNAPSHOT_FALLBACK)
+    val gitBackend: StateFlow<GitBackendKind> = _gitBackend.asStateFlow()
+
+    private val _workspaceSizeBytes = MutableStateFlow(0L)
+    val workspaceSizeBytes: StateFlow<Long> = _workspaceSizeBytes.asStateFlow()
+
+    val jupyterState: StateFlow<JupyterConnectionState> = jupyterRemoteClient.state
 
     private val _lspServers = MutableStateFlow<List<LspServerDescriptor>>(emptyList())
     val lspServers: StateFlow<List<LspServerDescriptor>> = _lspServers.asStateFlow()
@@ -109,6 +135,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         IdeCommand("cmd_regex_tools", "Tools: Regex, Base64, URL & SHA-256", "Tools"),
         IdeCommand("cmd_snippets", "Tools: Insert Code Snippet", "Tools"),
         IdeCommand("cmd_runtimes", "Tools: Inspect Device Runtimes & LSP", "Tools"),
+        IdeCommand("cmd_workstation_center", "Workstation Center: Health, Gates & Kernels", "Tools"),
         IdeCommand("cmd_new_notebook", "Notebook: New Jupyter Notebook (.ipynb)", "Data Science"),
         IdeCommand("cmd_new_ml_notebook", "Notebook: New ML Experiment Starter", "Data Science"),
         IdeCommand("cmd_open_colab", "Colab: Open Google Colab in Browser", "Data Science"),
@@ -168,6 +195,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             val report = ToolchainManager.probe(getApplication<Application>().filesDir)
             _toolchainReport.value = report
             _lspServers.value = LspClient.probeInstalledServers()
+            _execPolicyProbe.value = runtimeManager.probeExecPolicy()
+            val root = currentWorkspaceRoot()
+            _gitBackend.value = gitService.activeBackend(root)
+            _workspaceSizeBytes.value = runCatching {
+                root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            }.getOrDefault(0L)
         }
     }
 
@@ -178,7 +211,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         val expanded = _uiState.value.expandedFolders
         val tree = workspaceRepo.buildFileTree(workspaceRoot, expanded)
         val workspaces = workspaceRepo.listWorkspaces()
-        val git = gitRepo.loadState(workspaceRoot)
+        val backend = gitService.activeBackend(workspaceRoot)
+        _gitBackend.value = backend
+        val git = if (backend == GitBackendKind.JGIT) gitService.loadState(workspaceRoot) else gitRepo.loadState(workspaceRoot)
         val tasks = taskRunner.loadTasks(workspaceRoot)
         val launches = taskRunner.loadLaunchConfigs(workspaceRoot)
         val diagnostics = scanAllDiagnostics(workspaceRoot)
@@ -533,7 +568,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getDiffForTab(tab: OpenTab): List<com.example.model.DiffLine> {
-        val head = gitRepo.headContent(currentWorkspaceRoot(), tab.relativePath)
+        val root = currentWorkspaceRoot()
+        val head = if (gitService.isRealGitRepo(root)) {
+            gitService.headContent(root, tab.relativePath)
+        } else {
+            gitRepo.headContent(root, tab.relativePath)
+        }
         return DiffEngine.diff(head, tab.content)
     }
 
@@ -662,14 +702,24 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun gitToggleStage(relativePath: String, staged: Boolean) {
         val root = currentWorkspaceRoot()
-        if (staged) gitRepo.unstageFile(root, relativePath) else gitRepo.stageFile(root, relativePath)
-        _uiState.update { it.copy(gitState = gitRepo.loadState(root)) }
+        if (gitService.isRealGitRepo(root)) {
+            if (staged) gitService.unstage(root, relativePath) else gitService.stage(root, relativePath)
+            _uiState.update { it.copy(gitState = gitService.loadState(root)) }
+        } else {
+            if (staged) gitRepo.unstageFile(root, relativePath) else gitRepo.stageFile(root, relativePath)
+            _uiState.update { it.copy(gitState = gitRepo.loadState(root)) }
+        }
     }
 
     fun gitStageAll() {
         val root = currentWorkspaceRoot()
-        gitRepo.stageAll(root)
-        _uiState.update { it.copy(gitState = gitRepo.loadState(root), snackbarMessage = "Staged all changes") }
+        if (gitService.isRealGitRepo(root)) {
+            gitService.stageAll(root)
+            _uiState.update { it.copy(gitState = gitService.loadState(root), snackbarMessage = "Staged all changes (JGit)") }
+        } else {
+            gitRepo.stageAll(root)
+            _uiState.update { it.copy(gitState = gitRepo.loadState(root), snackbarMessage = "Staged all changes") }
+        }
     }
 
     fun updateCommitMessage(msg: String) {
@@ -679,12 +729,14 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun gitCommit() {
         val msg = _uiState.value.commitMessage
         val root = currentWorkspaceRoot()
-        val commit = gitRepo.commit(root, msg)
+        val isJgit = gitService.isRealGitRepo(root)
+        val commit = if (isJgit) gitService.commit(root, msg) else gitRepo.commit(root, msg)
         if (commit != null) {
-            appendOutput("[git] Committed ${commit.hash}: ${commit.message}")
+            val tag = if (isJgit) "[jgit]" else "[git-snapshot]"
+            appendOutput("$tag Committed ${commit.hash}: ${commit.message}")
             _uiState.update {
                 it.copy(
-                    gitState = gitRepo.loadState(root),
+                    gitState = if (isJgit) gitService.loadState(root) else gitRepo.loadState(root),
                     commitMessage = "",
                     snackbarMessage = "Committed ${commit.hash}",
                 )
@@ -696,14 +748,21 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun gitCreateBranch(name: String) {
         val root = currentWorkspaceRoot()
-        if (gitRepo.createBranch(root, name)) {
+        if (gitService.isRealGitRepo(root)) {
+            val res = gitService.createBranch(root, name)
+            _uiState.update { it.copy(gitState = gitService.loadState(root), snackbarMessage = res.summary) }
+        } else if (gitRepo.createBranch(root, name)) {
             _uiState.update { it.copy(gitState = gitRepo.loadState(root), snackbarMessage = "Switched to branch $name") }
         }
     }
 
     fun gitCheckoutBranch(name: String) {
         val root = currentWorkspaceRoot()
-        if (gitRepo.checkoutBranch(root, name)) {
+        if (gitService.isRealGitRepo(root)) {
+            val res = gitService.checkout(root, name)
+            reloadWorkspace(root)
+            postMessage(res.summary)
+        } else if (gitRepo.checkoutBranch(root, name)) {
             _uiState.update { it.copy(gitState = gitRepo.loadState(root), snackbarMessage = "Checked out $name") }
         }
     }
@@ -748,8 +807,15 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun gitMergeBranch(sourceBranch: String) {
         val root = currentWorkspaceRoot()
-        val result = gitRepo.mergeBranch(root, sourceBranch)
-        appendOutput("[git] ${result.summary}")
+        val summary = if (gitService.isRealGitRepo(root)) {
+            val res = gitService.merge(root, sourceBranch)
+            appendOutput("[jgit] ${res.summary}")
+            res.summary
+        } else {
+            val res = gitRepo.mergeBranch(root, sourceBranch)
+            appendOutput("[git-snapshot] ${res.summary}")
+            res.summary
+        }
         reloadWorkspace(root)
         // Sync any open tabs modified by the merge
         _uiState.update { state ->
@@ -758,7 +824,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     val disk = runCatching { workspaceRepo.readFile(root, tab.relativePath) }.getOrDefault(tab.content)
                     if (disk != tab.content) tab.copy(content = disk, savedContent = disk) else tab
                 },
-                snackbarMessage = result.summary,
+                snackbarMessage = summary,
             )
         }
     }
@@ -1090,7 +1156,17 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val nb = NotebookEngine.parse(tab.content).getOrNull() ?: return@launch
             val nextCount = (nb.cells.mapNotNull { it.executionCount }.maxOrNull() ?: 0) + 1
-            val updatedCell = NotebookEngine.executeCodeCellLocally(cell, nextCount, root)
+            val updatedCell = if (jupyterRemoteClient.state.value.status == com.example.data.JupyterConnectionStatus.CONNECTED) {
+                val res = jupyterRemoteClient.executeCell(cell.source, nextCount)
+                cell.copy(executionCount = if (res.executionCount > 0) res.executionCount else nextCount, outputs = res.outputs)
+            } else {
+                val res = localPythonKernel.execute(cell.source, root)
+                if (res.kernelBackend == "unavailable") {
+                    NotebookEngine.executeCodeCellLocally(cell, nextCount, root)
+                } else {
+                    cell.copy(executionCount = res.executionCount, outputs = res.outputs)
+                }
+            }
             val updatedNb = nb.copy(cells = nb.cells.map { if (it.id == cell.id) updatedCell else it })
             val json = NotebookEngine.serialize(updatedNb)
             updateTabContent(tab.relativePath, json, tab.cursorLine, tab.cursorCol)
@@ -1105,10 +1181,73 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             var nb = NotebookEngine.parse(tab.content).getOrNull() ?: return@launch
             var count = (nb.cells.mapNotNull { it.executionCount }.maxOrNull() ?: 0) + 1
             nb.cells.filter { it.type == com.example.data.NotebookCellType.CODE }.forEach { cell ->
-                val done = NotebookEngine.executeCodeCellLocally(cell, count++, root)
+                val done = if (jupyterRemoteClient.state.value.status == com.example.data.JupyterConnectionStatus.CONNECTED) {
+                    val res = jupyterRemoteClient.executeCell(cell.source, count)
+                    count++
+                    cell.copy(executionCount = if (res.executionCount > 0) res.executionCount else count - 1, outputs = res.outputs)
+                } else {
+                    val res = localPythonKernel.execute(cell.source, root)
+                    if (res.kernelBackend == "unavailable") {
+                        NotebookEngine.executeCodeCellLocally(cell, count++, root)
+                    } else {
+                        count++
+                        cell.copy(executionCount = res.executionCount, outputs = res.outputs)
+                    }
+                }
                 nb = nb.copy(cells = nb.cells.map { if (it.id == cell.id) done else it })
             }
             updateTabContent(tab.relativePath, NotebookEngine.serialize(nb), tab.cursorLine, tab.cursorCol)
+        }
+    }
+
+    val isLocalPythonKernelAlive: Boolean get() = localPythonKernel.isRunning
+
+    fun initRealGitRepository() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val root = currentWorkspaceRoot()
+            val res = gitService.init(root)
+            if (res.ok) {
+                gitService.stageAll(root)
+                gitService.commit(root, "Initial commit (Eclipse JGit)")
+                reloadWorkspace(root)
+            }
+            postMessage(res.summary)
+        }
+    }
+
+    fun restartLocalPythonKernel() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val res = localPythonKernel.restart(currentWorkspaceRoot())
+            postMessage(if (res.isSuccess) "Restarted persistent local Python 3 kernel" else "Local Python 3 unavailable: ${res.exceptionOrNull()?.message}")
+        }
+    }
+
+    fun connectJupyterServer(url: String, token: String) {
+        viewModelScope.launch {
+            val res = jupyterRemoteClient.connect(JupyterServerConfig(url, token))
+            res.onSuccess { kid -> postMessage("Connected to remote Jupyter kernel ${kid.take(8)}") }
+                .onFailure { err -> postMessage("Jupyter error: ${err.message ?: "failed"}") }
+        }
+    }
+
+    fun disconnectJupyterServer() {
+        viewModelScope.launch {
+            jupyterRemoteClient.disconnect()
+            postMessage("Disconnected from remote Jupyter server")
+        }
+    }
+
+    fun interruptJupyterKernel() {
+        viewModelScope.launch {
+            val res = jupyterRemoteClient.interruptKernel()
+            postMessage(if (res.isSuccess) "Interrupt sent to remote kernel" else "Interrupt failed: ${res.exceptionOrNull()?.message}")
+        }
+    }
+
+    fun restartJupyterKernel() {
+        viewModelScope.launch {
+            val res = jupyterRemoteClient.restartKernel()
+            postMessage(if (res.isSuccess) "Remote kernel restarted" else "Restart failed: ${res.exceptionOrNull()?.message}")
         }
     }
 
@@ -1176,6 +1315,10 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowSettings(show: Boolean) = _uiState.update { it.copy(showSettings = show) }
     fun setShowGoToLine(show: Boolean) = _uiState.update { it.copy(showGoToLine = show) }
     fun setShowDevTools(show: Boolean) = _uiState.update { it.copy(showDevTools = show) }
+    fun setShowWorkstationCenter(show: Boolean) = _uiState.update {
+        if (show) refreshToolchains()
+        it.copy(showWorkstationCenter = show)
+    }
     fun setActiveToolTab(tab: Int) = _uiState.update { it.copy(activeToolTab = tab.coerceIn(0, 4)) }
     fun clearSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }
 
@@ -1219,6 +1362,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 refreshToolchains()
                 _uiState.update { it.copy(showDevTools = true, activeToolTab = 4) }
             }
+            "cmd_workstation_center" -> setShowWorkstationCenter(true)
             "cmd_new_notebook" -> createNotebook("notebook", mlTemplate = false)
             "cmd_new_ml_notebook" -> createNotebook("ml_experiment", mlTemplate = true)
             "cmd_open_colab" -> openExternalBrowserUrl(ColabIntegration.COLAB_HOME_URL)
@@ -1262,5 +1406,10 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun postMessage(msg: String) {
         _uiState.update { it.copy(snackbarMessage = msg) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        localPythonKernel.stop()
     }
 }
