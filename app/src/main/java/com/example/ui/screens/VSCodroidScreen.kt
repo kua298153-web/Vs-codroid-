@@ -61,6 +61,11 @@ fun VSCodroidScreen(
 ) {
     val state = viewModel.uiState.collectAsStateWithLifecycle().value
     val toolchainReport = viewModel.toolchainReport.collectAsStateWithLifecycle().value
+    val lspServers = viewModel.lspServers.collectAsStateWithLifecycle().value
+    val pythonDependencies = viewModel.pythonDependencies.collectAsStateWithLifecycle().value
+    val pythonAvailable = remember(toolchainReport) {
+        toolchainReport.tools.any { it.command == "python3" && it.installed }
+    }
     val pendingInsert = viewModel.pendingInsertText.collectAsStateWithLifecycle().value
     val pendingJumpLine = viewModel.pendingJumpLine.collectAsStateWithLifecycle().value
     val palette = idePaletteById(state.settings.themeId)
@@ -201,7 +206,16 @@ fun VSCodroidScreen(
                                     onToggleInstallExtension = viewModel::toggleInstallExtension,
                                     onToggleEnableExtension = viewModel::toggleEnableExtension,
                                     onSendAiPrompt = viewModel::sendAiPrompt,
+                                    onToggleAiContext = viewModel::toggleAiIncludeContext,
                                     onRunLocalHelper = viewModel::runLocalAiHelper,
+                                    pythonDependencies = pythonDependencies,
+                                    lspServers = lspServers,
+                                    pythonAvailable = pythonAvailable,
+                                    onCreateNotebook = viewModel::createNotebook,
+                                    onCreateSampleDataset = { viewModel.createSampleDataset() },
+                                    onConvertActivePyToNotebook = viewModel::convertActivePyToNotebook,
+                                    onOpenColabUrl = viewModel::openExternalBrowserUrl,
+                                    onImportGitHubNotebook = viewModel::importGitHubNotebook,
                                     modifier = Modifier.width(sidebarWidth),
                                 )
                                 VerticalDivider(thickness = 1.dp, color = c.border)
@@ -246,6 +260,15 @@ fun VSCodroidScreen(
                                         onConsumeInsert = viewModel::consumePendingInsert,
                                         pendingJumpLine = pendingJumpLine,
                                         onConsumeJumpLine = viewModel::consumePendingJumpLine,
+                                        notebookRawMode = state.notebookRawMode,
+                                        datasetRawMode = state.datasetRawMode,
+                                        pythonKernelAvailable = pythonAvailable,
+                                        onToggleNotebookRaw = viewModel::toggleNotebookRawMode,
+                                        onToggleDatasetRaw = viewModel::toggleDatasetRawMode,
+                                        onRunNotebookCell = viewModel::runNotebookCell,
+                                        onRunAllNotebookCells = viewModel::runAllNotebookCells,
+                                        onExportNotebookToPy = viewModel::exportActiveNotebookToPy,
+                                        onOpenColab = { viewModel.openExternalBrowserUrl(com.example.data.ColabIntegration.COLAB_HOME_URL) },
                                         modifier = Modifier.weight(1f),
                                     )
                                     val splitTab = state.splitTab
@@ -361,7 +384,16 @@ fun VSCodroidScreen(
                                         onToggleInstallExtension = viewModel::toggleInstallExtension,
                                         onToggleEnableExtension = viewModel::toggleEnableExtension,
                                         onSendAiPrompt = viewModel::sendAiPrompt,
+                                        onToggleAiContext = viewModel::toggleAiIncludeContext,
                                         onRunLocalHelper = viewModel::runLocalAiHelper,
+                                        pythonDependencies = pythonDependencies,
+                                        lspServers = lspServers,
+                                        pythonAvailable = pythonAvailable,
+                                        onCreateNotebook = viewModel::createNotebook,
+                                        onCreateSampleDataset = { viewModel.createSampleDataset() },
+                                        onConvertActivePyToNotebook = viewModel::convertActivePyToNotebook,
+                                        onOpenColabUrl = viewModel::openExternalBrowserUrl,
+                                        onImportGitHubNotebook = viewModel::importGitHubNotebook,
                                         modifier = Modifier.width(sidebarWidth),
                                     )
                                     VerticalDivider(thickness = 1.dp, color = c.border)
@@ -453,6 +485,7 @@ fun VSCodroidScreen(
                 activeTab = state.activeToolTab,
                 onSelectTab = viewModel::setActiveToolTab,
                 toolchainReport = toolchainReport,
+                lspServers = lspServers,
                 onInsertSnippet = { snippet -> viewModel.insertSnippetAtEnd(snippet.body) },
                 onExportZip = {
                     val safeName = state.settings.activeWorkspaceName.replace(Regex("[^a-zA-Z0-9._-]"), "_")

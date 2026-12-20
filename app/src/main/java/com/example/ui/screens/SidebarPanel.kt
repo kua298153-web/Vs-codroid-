@@ -105,7 +105,16 @@ fun SidebarPanel(
     onToggleInstallExtension: (String) -> Unit,
     onToggleEnableExtension: (String) -> Unit,
     onSendAiPrompt: (String) -> Unit,
+    onToggleAiContext: () -> Unit,
     onRunLocalHelper: (String) -> Unit,
+    pythonDependencies: List<com.example.data.PythonDependency>,
+    lspServers: List<com.example.data.LspServerDescriptor>,
+    pythonAvailable: Boolean,
+    onCreateNotebook: (String, Boolean) -> Unit,
+    onCreateSampleDataset: () -> Unit,
+    onConvertActivePyToNotebook: () -> Unit,
+    onOpenColabUrl: (String) -> Unit,
+    onImportGitHubNotebook: (String, String, String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalIdeColors.current
@@ -182,10 +191,21 @@ fun SidebarPanel(
                     state.activeTabPath?.let { onOpenFile(it, line) }
                 },
             )
+            ActivityTab.NOTEBOOKS -> NotebooksColabSidebar(
+                pythonAvailable = pythonAvailable,
+                pythonDependencies = pythonDependencies,
+                lspServers = lspServers,
+                onCreateNotebook = onCreateNotebook,
+                onCreateSampleDataset = onCreateSampleDataset,
+                onConvertActivePyToNotebook = onConvertActivePyToNotebook,
+                onOpenColabUrl = onOpenColabUrl,
+                onImportGitHubNotebook = onImportGitHubNotebook,
+            )
             ActivityTab.AI_CHAT -> AiAssistantSidebar(
                 state = state,
                 notice = aiNotice,
                 onSendPrompt = onSendAiPrompt,
+                onToggleContext = onToggleAiContext,
                 onRunLocalHelper = onRunLocalHelper,
             )
         }
@@ -816,10 +836,187 @@ private fun OutlineSidebar(
 }
 
 @Composable
+private fun NotebooksColabSidebar(
+    pythonAvailable: Boolean,
+    pythonDependencies: List<com.example.data.PythonDependency>,
+    lspServers: List<com.example.data.LspServerDescriptor>,
+    onCreateNotebook: (String, Boolean) -> Unit,
+    onCreateSampleDataset: () -> Unit,
+    onConvertActivePyToNotebook: () -> Unit,
+    onOpenColabUrl: (String) -> Unit,
+    onImportGitHubNotebook: (String, String, String, String) -> Unit,
+) {
+    val c = LocalIdeColors.current
+    var nbName by remember { mutableStateOf("analysis") }
+    var ghOwner by remember { mutableStateOf("googlecolab") }
+    var ghRepo by remember { mutableStateOf("colabtools") }
+    var ghBranch by remember { mutableStateOf("main") }
+    var ghPath by remember { mutableStateOf("notebooks/sample.ipynb") }
+
+    val colabRef = remember(ghOwner, ghRepo, ghBranch, ghPath) {
+        com.example.data.ColabGitHubRef(ghOwner, ghRepo, ghBranch, ghPath)
+    }
+    val builtUrlResult = remember(colabRef) { com.example.data.ColabIntegration.buildColabGitHubUrl(colabRef) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (pythonAvailable) c.success.copy(alpha = 0.14f) else c.warning.copy(alpha = 0.14f))
+                    .border(1.dp, if (pythonAvailable) c.success.copy(alpha = 0.45f) else c.warning.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .padding(8.dp),
+            ) {
+                Text(
+                    text = if (pythonAvailable) {
+                        "Local python3 binary detected. Native editing + local code cell execution available."
+                    } else {
+                        "No local python3 binary detected. Native .ipynb editing works offline; execute on Google Colab in external browser."
+                    },
+                    color = c.textPrimary,
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp,
+                )
+            }
+        }
+
+        item {
+            Text("LOCAL NOTEBOOKS & DATASETS", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
+            SidebarInput(value = nbName, onValueChange = { nbName = it }, placeholder = "notebook_name", modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(
+                    onClick = { onCreateNotebook(nbName, false) },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.editorBg),
+                    modifier = Modifier.weight(1f).testTag("nb_create_blank"),
+                ) { Text("New .ipynb", fontSize = 11.sp) }
+                OutlinedButton(
+                    onClick = { onCreateNotebook(nbName, true) },
+                    modifier = Modifier.weight(1f).testTag("nb_create_ml"),
+                ) { Text("ML Starter", fontSize = 11.sp, color = c.textPrimary) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+                OutlinedButton(onClick = onCreateSampleDataset, modifier = Modifier.weight(1f)) {
+                    Text("Sample CSV", fontSize = 11.sp, color = c.textPrimary)
+                }
+                OutlinedButton(onClick = onConvertActivePyToNotebook, modifier = Modifier.weight(1f)) {
+                    Text(".py → .ipynb", fontSize = 11.sp, color = c.textPrimary)
+                }
+            }
+        }
+
+        item {
+            HorizontalDivider(thickness = 0.5.dp, color = c.border)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text("GOOGLE COLAB WORKFLOW (BROWSER)", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(
+                    onClick = { onOpenColabUrl(com.example.data.ColabIntegration.COLAB_HOME_URL) },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.editorBg),
+                    modifier = Modifier.weight(1f).testTag("colab_open_home"),
+                ) { Text("Open Colab", fontSize = 11.sp) }
+                OutlinedButton(
+                    onClick = { onOpenColabUrl(com.example.data.ColabIntegration.COLAB_NEW_NOTEBOOK_URL) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("New Cloud", fontSize = 11.sp, color = c.textPrimary) }
+            }
+        }
+
+        item {
+            Text("GITHUB → COLAB / IMPORT", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SidebarInput(value = ghOwner, onValueChange = { ghOwner = it }, placeholder = "owner", modifier = Modifier.weight(1f))
+                SidebarInput(value = ghRepo, onValueChange = { ghRepo = it }, placeholder = "repo", modifier = Modifier.weight(1f))
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SidebarInput(value = ghBranch, onValueChange = { ghBranch = it }, placeholder = "branch", modifier = Modifier.weight(0.6f))
+                SidebarInput(value = ghPath, onValueChange = { ghPath = it }, placeholder = "path/nb.ipynb", modifier = Modifier.weight(1.4f))
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = builtUrlResult.getOrElse { "Invalid ref: ${it.message}" },
+                color = if (builtUrlResult.isSuccess) c.accent else c.error,
+                fontSize = 9.5.sp,
+                fontFamily = JetBrainsMonoFontFamily,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = { builtUrlResult.onSuccess { onOpenColabUrl(it) } },
+                    enabled = builtUrlResult.isSuccess,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Launch Colab", fontSize = 10.5.sp, color = c.textPrimary) }
+                OutlinedButton(
+                    onClick = { onImportGitHubNotebook(ghOwner, ghRepo, ghBranch, ghPath) },
+                    enabled = builtUrlResult.isSuccess,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Fetch .ipynb", fontSize = 10.5.sp, color = c.textPrimary) }
+            }
+        }
+
+        item {
+            HorizontalDivider(thickness = 0.5.dp, color = c.border)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("PYTHON DEPS (${pythonDependencies.size})", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        if (pythonDependencies.isEmpty()) {
+            item {
+                Text("No requirements.txt or pyproject.toml found in workspace.", color = c.textMuted, fontSize = 10.5.sp)
+            }
+        } else {
+            items(pythonDependencies.take(15)) { dep ->
+                Text("${dep.name}${dep.constraint}  (${dep.sourceFile})", color = c.textSecondary, fontSize = 10.5.sp, fontFamily = JetBrainsMonoFontFamily)
+            }
+        }
+
+        item {
+            HorizontalDivider(thickness = 0.5.dp, color = c.border)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("CAPABILITY MATRIX", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        items(com.example.data.ColabIntegration.capabilityMatrix) { cap ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.editorBg)
+                    .padding(7.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text(cap.name, color = c.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(cap.mode, color = c.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = JetBrainsMonoFontFamily)
+                }
+                Text(cap.detail, color = c.textMuted, fontSize = 9.5.sp)
+            }
+        }
+
+        item {
+            val installedCount = lspServers.count { it.installed }
+            Text(
+                text = "LSP probe: $installedCount/${lspServers.size} server binaries installed (heuristic intelligence active for missing servers).",
+                color = c.textMuted,
+                fontSize = 9.5.sp,
+            )
+        }
+    }
+}
+
+@Composable
 private fun AiAssistantSidebar(
     state: IdeUiState,
     notice: String,
     onSendPrompt: (String) -> Unit,
+    onToggleContext: () -> Unit,
     onRunLocalHelper: (String) -> Unit,
 ) {
     val c = LocalIdeColors.current
@@ -839,6 +1036,33 @@ private fun AiAssistantSidebar(
             Icon(Icons.Outlined.Info, contentDescription = null, tint = c.warning, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(notice, color = c.textPrimary, fontSize = 10.5.sp, lineHeight = 14.sp)
+        }
+
+        // Explicit project-context consent toggle (OFF by default)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.editorBg)
+                .border(0.5.dp, c.border, RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggleContext)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .testTag("ai_context_consent_toggle"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Share active file context",
+                color = c.textSecondary,
+                fontSize = 10.5.sp,
+            )
+            Text(
+                text = if (state.aiIncludeContext) "ON" else "OFF",
+                color = if (state.aiIncludeContext) c.success else c.textMuted,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = JetBrainsMonoFontFamily,
+            )
         }
 
         // Honest deterministic offline code-assist tools (zero cloud AI)

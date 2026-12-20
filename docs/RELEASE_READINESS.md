@@ -1,14 +1,17 @@
 # Release Readiness — VSCodroid
 
-## Checklist
-- [x] Unique `applicationId`: `com.aistudio.vscodroid.kxrqvn`
-- [x] Synced launcher label & `metadata.json`: `VSCodroid`
-- [x] Custom adaptive launcher icon (PNG mipmaps + 66dp foreground + `#0D1117` background)
-- [x] Bundled local Google Fonts (`Inter` + `JetBrains Mono`)
-- [x] Edge-to-edge layout + `adjustResize` + `WindowInsets.safeDrawing`
-- [x] Zero broad storage permissions (SAF `OpenDocumentTree` & `CreateDocument` for import/export)
-- [x] Unused dependencies commented out to minimize APK size
-- [x] Signing configs preserved untouched for CI/upload credentials
-- [x] Unit & Robolectric test suite verified
-- [ ] Physical Android 10–15 device testing checklist (4 GB & 8 GB ARM64 phone + tablet) — required prior to Play Store rollout
-- [ ] Release keystore env vars (`KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`) — supplied by publisher in CI
+## Verified in Cloud Build Environment
+- **Debug Compilation (`compile_applet`)**: PASSED
+- **Unit & Robolectric Test Suite (`./gradlew :app:testDebugUnitTest`)**: **PASSED (23/23 tests, 0 failures, 0 errors, 0 skipped)**
+  - `VSCodroidEnginesTest`: 15/15 passed
+  - `VSCodroidWorkstationTest`: 6/6 passed
+  - `ExampleRobolectricTest`: 1/1 passed
+  - `ExampleUnitTest`: 1/1 passed
+- **App Identity & Signing**: Preserved (`com.aistudio.vscodroid.kxrqvn`, `VSCodroid`, existing `signingConfigs` untouched, `metadata.json` `majorCapabilities` preserved).
+- **Play Policy Hygiene**: SAF-only file access (`OpenDocumentTree`, `CreateDocument`), zero broad storage permissions, external browser Colab auth.
+
+## Remaining Items Requiring Physical Device / External Environment
+- Physical Android phone/tablet QA (soft-keyboard resizing, external keyboard shortcuts, foldables, dark/light contrast, large-file/notebook scroll smoothness).
+- Live network verification of public GitHub `.ipynb` fetching and Open VSX API calls on a real device.
+- Native CLI toolchain execution (`python3`, `git` remote SSH/HTTPS, LSP binaries, Termux `google-colab-cli-android`) only if installed externally on device.
+- Production keystore signing & store submission (not executed in this environment).

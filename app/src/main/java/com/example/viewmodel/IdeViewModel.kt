@@ -6,13 +6,21 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AiRepository
 import com.example.data.CodeFormatter
+import com.example.data.ColabGitHubRef
+import com.example.data.ColabIntegration
+import com.example.data.DatasetEngine
 import com.example.data.DeviceEnvironmentReport
 import com.example.data.DiagnosticsEngine
 import com.example.data.DiffEngine
 import com.example.data.ExtensionRepository
 import com.example.data.GitRepository
 import com.example.data.LanguageIntelligence
+import com.example.data.LspClient
+import com.example.data.LspServerDescriptor
+import com.example.data.NotebookCell
+import com.example.data.NotebookEngine
 import com.example.data.PlaceholderAiRepository
+import com.example.data.PythonDependency
 import com.example.data.SettingsStore
 import com.example.data.SymbolExtractor
 import com.example.data.TaskRunner
@@ -64,6 +72,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     )
     val toolchainReport: StateFlow<DeviceEnvironmentReport> = _toolchainReport.asStateFlow()
 
+    private val _lspServers = MutableStateFlow<List<LspServerDescriptor>>(emptyList())
+    val lspServers: StateFlow<List<LspServerDescriptor>> = _lspServers.asStateFlow()
+
+    private val _pythonDependencies = MutableStateFlow<List<PythonDependency>>(emptyList())
+    val pythonDependencies: StateFlow<List<PythonDependency>> = _pythonDependencies.asStateFlow()
+
     private val _pendingInsertText = MutableStateFlow<Pair<Long, String>?>(null)
     val pendingInsertText: StateFlow<Pair<Long, String>?> = _pendingInsertText.asStateFlow()
 
@@ -91,9 +105,14 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         IdeCommand("cmd_git_merge", "Git: Merge Other Branch into Current", "Git"),
         IdeCommand("cmd_devtools", "Tools: Open Developer Tools", "Tools"),
         IdeCommand("cmd_api_tester", "Tools: HTTP API Tester", "Tools"),
-        IdeCommand("cmd_json_tools", "Tools: JSON Formatter & Validator", "Tools"),
+        IdeCommand("cmd_json_tools", "Tools: JSON / YAML Tools", "Tools"),
+        IdeCommand("cmd_regex_tools", "Tools: Regex, Base64, URL & SHA-256", "Tools"),
         IdeCommand("cmd_snippets", "Tools: Insert Code Snippet", "Tools"),
-        IdeCommand("cmd_runtimes", "Tools: Inspect Device Runtimes & Export", "Tools"),
+        IdeCommand("cmd_runtimes", "Tools: Inspect Device Runtimes & LSP", "Tools"),
+        IdeCommand("cmd_new_notebook", "Notebook: New Jupyter Notebook (.ipynb)", "Data Science"),
+        IdeCommand("cmd_new_ml_notebook", "Notebook: New ML Experiment Starter", "Data Science"),
+        IdeCommand("cmd_open_colab", "Colab: Open Google Colab in Browser", "Data Science"),
+        IdeCommand("cmd_new_csv", "Dataset: Create Sample CSV Dataset", "Data Science"),
         IdeCommand("cmd_run_diag", "Tasks: Scan Workspace Diagnostics", "Tasks"),
         IdeCommand("cmd_run_tests", "Test: Run Workspace Tests", "Test"),
         IdeCommand("cmd_new_term", "Terminal: Create New Terminal", "Terminal"),
@@ -148,6 +167,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val report = ToolchainManager.probe(getApplication<Application>().filesDir)
             _toolchainReport.value = report
+            _lspServers.value = LspClient.probeInstalledServers()
         }
     }
 
@@ -162,6 +182,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         val tasks = taskRunner.loadTasks(workspaceRoot)
         val launches = taskRunner.loadLaunchConfigs(workspaceRoot)
         val diagnostics = scanAllDiagnostics(workspaceRoot)
+        _pythonDependencies.value = DatasetEngine.parsePythonDependencies(workspaceRoot)
 
         _uiState.update { state ->
             state.copy(
@@ -967,11 +988,16 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // AI Assistant (routed through AiRepository — labeled placeholder because Firebase declined)
+    fun toggleAiIncludeContext() {
+        _uiState.update { it.copy(aiIncludeContext = !it.aiIncludeContext) }
+    }
+
     fun sendAiPrompt(prompt: String) {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) return
         val userMsg = AiMessage("u-${UUID.randomUUID()}", "user", trimmed)
-        val active = _uiState.value.activeTab
+        val includeCtx = _uiState.value.aiIncludeContext
+        val active = if (includeCtx) _uiState.value.activeTab else null
         _uiState.update {
             it.copy(
                 aiMessages = it.aiMessages + userMsg,
@@ -993,6 +1019,120 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    // Jupyter Notebooks, Datasets & Google Colab Workflow
+    fun toggleNotebookRawMode() = _uiState.update { it.copy(notebookRawMode = !it.notebookRawMode) }
+    fun toggleDatasetRawMode() = _uiState.update { it.copy(datasetRawMode = !it.datasetRawMode) }
+
+    fun createNotebook(name: String, mlTemplate: Boolean) {
+        val safeBase = name.trim().ifBlank { if (mlTemplate) "ml_experiment" else "notebook" }
+            .removeSuffix(".ipynb").replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val rel = "notebooks/$safeBase.ipynb"
+        val nb = if (mlTemplate) NotebookEngine.createMlStarterNotebook() else NotebookEngine.createDefaultNotebook()
+        val json = NotebookEngine.serialize(nb)
+        workspaceRepo.writeFile(currentWorkspaceRoot(), rel, json)
+        _uiState.update { it.copy(expandedFolders = it.expandedFolders + "notebooks", notebookRawMode = false) }
+        reloadWorkspace()
+        openFile(rel)
+        postMessage("Created $rel")
+    }
+
+    fun createSampleDataset(name: String = "sample_metrics.csv") {
+        val rel = "datasets/${name.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
+        val csv = """
+            id,model,accuracy,loss,epochs
+            1,LogReg,0.84,0.42,10
+            2,RandomForest,0.91,0.29,50
+            3,XGBoost,0.93,0.21,80
+            4,MLP_Small,0.89,0.34,40
+            5,SVM_RBF,0.88,,30
+        """.trimIndent() + "\n"
+        workspaceRepo.writeFile(currentWorkspaceRoot(), rel, csv)
+        _uiState.update { it.copy(expandedFolders = it.expandedFolders + "datasets", datasetRawMode = false) }
+        reloadWorkspace()
+        openFile(rel)
+        postMessage("Created $rel")
+    }
+
+    fun convertActivePyToNotebook() {
+        val tab = _uiState.value.activeTab ?: run {
+            postMessage("Open a .py file first to convert")
+            return
+        }
+        val nb = NotebookEngine.fromPythonScript(tab.content)
+        val outPath = tab.relativePath.substringBeforeLast('.') + ".ipynb"
+        workspaceRepo.writeFile(currentWorkspaceRoot(), outPath, NotebookEngine.serialize(nb))
+        _uiState.update { it.copy(notebookRawMode = false) }
+        reloadWorkspace()
+        openFile(outPath)
+        postMessage("Converted to $outPath")
+    }
+
+    fun exportActiveNotebookToPy() {
+        val tab = _uiState.value.activeTab ?: return
+        val nb = NotebookEngine.parse(tab.content).getOrElse {
+            postMessage("Cannot export invalid notebook JSON")
+            return
+        }
+        val py = NotebookEngine.toPythonScript(nb)
+        val outPath = tab.relativePath.substringBeforeLast('.') + ".py"
+        workspaceRepo.writeFile(currentWorkspaceRoot(), outPath, py)
+        reloadWorkspace()
+        openFile(outPath)
+        postMessage("Exported script to $outPath")
+    }
+
+    fun runNotebookCell(cell: NotebookCell) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.language != com.example.model.LanguageId.IPYNB) return
+        val root = currentWorkspaceRoot()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val nb = NotebookEngine.parse(tab.content).getOrNull() ?: return@launch
+            val nextCount = (nb.cells.mapNotNull { it.executionCount }.maxOrNull() ?: 0) + 1
+            val updatedCell = NotebookEngine.executeCodeCellLocally(cell, nextCount, root)
+            val updatedNb = nb.copy(cells = nb.cells.map { if (it.id == cell.id) updatedCell else it })
+            val json = NotebookEngine.serialize(updatedNb)
+            updateTabContent(tab.relativePath, json, tab.cursorLine, tab.cursorCol)
+        }
+    }
+
+    fun runAllNotebookCells() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.language != com.example.model.LanguageId.IPYNB) return
+        val root = currentWorkspaceRoot()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var nb = NotebookEngine.parse(tab.content).getOrNull() ?: return@launch
+            var count = (nb.cells.mapNotNull { it.executionCount }.maxOrNull() ?: 0) + 1
+            nb.cells.filter { it.type == com.example.data.NotebookCellType.CODE }.forEach { cell ->
+                val done = NotebookEngine.executeCodeCellLocally(cell, count++, root)
+                nb = nb.copy(cells = nb.cells.map { if (it.id == cell.id) done else it })
+            }
+            updateTabContent(tab.relativePath, NotebookEngine.serialize(nb), tab.cursorLine, tab.cursorCol)
+        }
+    }
+
+    fun importGitHubNotebook(owner: String, repo: String, branch: String, path: String) {
+        viewModelScope.launch {
+            val ref = ColabGitHubRef(owner, repo, branch, path)
+            val res = ColabIntegration.fetchPublicGitHubNotebook(ref)
+            res.onSuccess { json ->
+                val fileName = path.substringAfterLast('/').ifBlank { "imported.ipynb" }
+                val rel = "notebooks/$fileName"
+                workspaceRepo.writeFile(currentWorkspaceRoot(), rel, json)
+                _uiState.update { it.copy(expandedFolders = it.expandedFolders + "notebooks", notebookRawMode = false) }
+                reloadWorkspace()
+                openFile(rel)
+                postMessage("Imported $rel from GitHub")
+            }.onFailure { err ->
+                postMessage("GitHub import failed: ${err.message ?: "error"}")
+            }
+        }
+    }
+
+    fun openExternalBrowserUrl(url: String) {
+        val ok = ColabIntegration.openExternalBrowser(getApplication(), url)
+        if (!ok) postMessage("Could not open browser URL")
     }
 
     fun runLocalAiHelper(kind: String) {
@@ -1036,7 +1176,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowSettings(show: Boolean) = _uiState.update { it.copy(showSettings = show) }
     fun setShowGoToLine(show: Boolean) = _uiState.update { it.copy(showGoToLine = show) }
     fun setShowDevTools(show: Boolean) = _uiState.update { it.copy(showDevTools = show) }
-    fun setActiveToolTab(tab: Int) = _uiState.update { it.copy(activeToolTab = tab.coerceIn(0, 3)) }
+    fun setActiveToolTab(tab: Int) = _uiState.update { it.copy(activeToolTab = tab.coerceIn(0, 4)) }
     fun clearSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }
 
     fun updateSettings(transform: (IdeSettings) -> IdeSettings) {
@@ -1073,11 +1213,16 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             "cmd_devtools" -> _uiState.update { it.copy(showDevTools = true) }
             "cmd_api_tester" -> _uiState.update { it.copy(showDevTools = true, activeToolTab = 0) }
             "cmd_json_tools" -> _uiState.update { it.copy(showDevTools = true, activeToolTab = 1) }
-            "cmd_snippets" -> _uiState.update { it.copy(showDevTools = true, activeToolTab = 2) }
+            "cmd_regex_tools" -> _uiState.update { it.copy(showDevTools = true, activeToolTab = 2) }
+            "cmd_snippets" -> _uiState.update { it.copy(showDevTools = true, activeToolTab = 3) }
             "cmd_runtimes" -> {
                 refreshToolchains()
-                _uiState.update { it.copy(showDevTools = true, activeToolTab = 3) }
+                _uiState.update { it.copy(showDevTools = true, activeToolTab = 4) }
             }
+            "cmd_new_notebook" -> createNotebook("notebook", mlTemplate = false)
+            "cmd_new_ml_notebook" -> createNotebook("ml_experiment", mlTemplate = true)
+            "cmd_open_colab" -> openExternalBrowserUrl(ColabIntegration.COLAB_HOME_URL)
+            "cmd_new_csv" -> createSampleDataset()
             "cmd_run_diag" -> runTask(TaskConfig("Scan Diagnostics", "diagnostics", "scan"))
             "cmd_run_tests" -> runAllTests()
             "cmd_new_term" -> createTerminalSession()

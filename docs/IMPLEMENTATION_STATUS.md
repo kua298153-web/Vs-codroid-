@@ -1,15 +1,17 @@
-# Implementation Status — VSCodroid Transformation
+# Implementation Status — VSCodroid Ultimate Workstation
 
 | Phase | Area | Status | Notes |
 |---|---|---|---|
-| **A** | Full Source Audit & Docs | COMPLETED | Verified every file under `app/src/main/java/com/example/` |
-| **B** | Architecture Decision Record | COMPLETED | Modular Native-First (Option C) documented in `ARCHITECTURE_DECISIONS.md` |
-| **C** | Editor Transformation | COMPLETED | Upgraded `EditorPane.kt` to `TextFieldValue`, live `Ln/Col`, cursor-aware insert/jump, auto-close brackets/quotes, smart auto-indent, inline autocomplete strip, Go-to-Line (`Ctrl+G`), LF/CRLF toggle |
-| **D** | Terminal & Toolchain Manager | COMPLETED | Separate stdout/stderr, exit code `[exit N]`, secret redaction, cancel active process, Up/Down history recall, `cp`/`mv`/`which`/`runtimes`, live `ToolchainManager` probe |
-| **E** | Git Upgrade | COMPLETED | Added `restoreFile()`, `mergeBranch()` with conflict markers (`<<<<<<< / ======= / >>>>>>>`), UI Merge/Restore actions, explicit `LOCAL SNAPSHOT GIT` labeling |
-| **F** | Language Intelligence & Extensions | COMPLETED | `LanguageIntelligence.kt` (completions, snippets, Go-to-Definition helper, line/col math, EOL conversion), Zip Slip validation in `SecurityGuards.kt`, Open VSX compatibility labels |
-| **G** | Dev Tools & Backup | COMPLETED | Real OkHttp HTTP API Tester, JSON formatter/minifier/validator, built-in Snippet library, live Runtimes inspector, SAF `CreateDocument` `.zip` workspace export |
-| **H** | Adaptive UX & Accessibility | COMPLETED | Top bar Developer Tools trigger, clickable StatusBar `Ln/Col` & `LF/CRLF`, 48dp touch targets on all `IconButton`s, `BackHandler` for dialogs |
-| **I** | AI Assistant (Offline Helpers + Firebase Notice) | COMPLETED | Offline deterministic static helpers (`Explain`, `Review`, `Draft Tests`, `Diff Summary`) alongside clearly labeled placeholder notice (Firebase setup was declined) |
-| **J** | Security & Automated Testing | COMPLETED | `SecurityGuards.kt` + expanded Robolectric test suite (`17/17` passed, 0 failures) |
-| **K** | Final Build & Release Readiness | COMPLETED | `compile_applet` succeeded; `./gradlew :app:testDebugUnitTest` passed (`17/17`). Physical-device UI testing and native CLI toolchain bundling remain out-of-container items. |
+| **A** | Audit & Colab/Competitor Research | COMPLETED | Grounded web research on `colab-vscode`, `google-colab-cli`, `colab-mcp`, `colabtools`, `nbformat` v4.5+, `google-colab-cli-android`, Termux, Acode, CodeAssist, AndroidIDE, Spck, LSP, Tree-sitter. |
+| **B** | Modular Native-First Architecture | COMPLETED | Documented in `PRODUCT_ARCHITECTURE.md`; clean engine separation. |
+| **C** | Professional Code Editor | COMPLETED | `TextFieldValue`, live `Ln/Col`, auto-close/indent, inline autocomplete, Go-to-Line (`Ctrl+G`), LF/CRLF, diff, preview, plus automatic `.ipynb` & dataset views. |
+| **D** | Terminal & Runtime Manager | COMPLETED | Multi-session shell (`cp`/`mv`/`which`/`runtimes`, cancel, history recall, secret redaction) + live `ToolchainManager` probe. |
+| **E** | Local Snapshot Git | COMPLETED | Clearly labeled `LOCAL SNAPSHOT GIT` (`.vscodroid_git/`), merge with conflict markers, restore, stash/pop. Native remote SSH/HTTPS Git documented as future external integration. |
+| **F** | Language Intelligence & LSP | COMPLETED | Added `LspClient.kt` JSON-RPC 2.0 `Content-Length` framing codec + honest binary probe for 9 LSP servers alongside local heuristic completion/diagnostics/Go-to-Def. |
+| **G** | Native Jupyter Notebooks | COMPLETED | Lossless `nbformat` v4.5+ `NotebookEngine.kt` + touch-friendly `NotebookWorkbench.kt` (cell CRUD/reorder/duplicate, safe outputs, Markdown preview, `.py`↔`.ipynb` conversion, honest local Python probe). |
+| **H** | Google Colab Workflow | COMPLETED | Dedicated `Notebooks & Colab` sidebar (`ActivityTab.NOTEBOOKS`), validated GitHub→Colab URL builder, external browser launch (`Intent.ACTION_VIEW`), 2 MB-capped HTTPS public GitHub `.ipynb` import. |
+| **I** | Colab CLI / MCP Remote | DOCUMENTED | Audited as external/Termux-only; never embedded or faked inside APK. |
+| **J** | Data Science & ML | COMPLETED | `DatasetEngine.kt` + `DatasetViewer.kt` (bounded 250-row CSV/TSV/JSON/JSONL sort/filter/column profiling, `requirements.txt` & `pyproject.toml` reader, ML starter notebook). |
+| **K/L** | Dev Toolkit, Extensions & AI Consent | COMPLETED | `DevUtilities.kt` (Regex tester with groups, Base64, URL encode/decode, SHA-256, YAML check), Open VSX ratings, OFF-by-default AI active-file context consent toggle (Firebase declined). |
+| **M** | Security & Performance | COMPLETED | `SECURITY_REVIEW.md` & `PERFORMANCE_REPORT.md` updated; no embedded secrets, no WebView login, capped network & dataset memory bounds. |
+| **N** | Build, Tests & Documentation | COMPLETED | `compile_applet` succeeded; `./gradlew :app:testDebugUnitTest` PASSED (**23/23**: 15 engine + 6 workstation + 1 Robolectric + 1 unit). All 9 docs written/updated under `docs/`. |

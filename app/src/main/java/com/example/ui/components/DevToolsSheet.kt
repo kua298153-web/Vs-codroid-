@@ -48,8 +48,10 @@ import androidx.compose.ui.window.Dialog
 import com.example.data.ApiResponseResult
 import com.example.data.ApiTester
 import com.example.data.CodeSnippet
+import com.example.data.DevUtilities
 import com.example.data.DeviceEnvironmentReport
 import com.example.data.LanguageIntelligence
+import com.example.data.LspServerDescriptor
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalIdeColors
 import kotlinx.coroutines.launch
@@ -61,13 +63,14 @@ fun DevToolsDialog(
     activeTab: Int,
     onSelectTab: (Int) -> Unit,
     toolchainReport: DeviceEnvironmentReport,
+    lspServers: List<LspServerDescriptor>,
     onInsertSnippet: (CodeSnippet) -> Unit,
     onExportZip: () -> Unit,
     onRefreshRuntimes: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val c = LocalIdeColors.current
-    val tabs = listOf("API Tester", "JSON Tools", "Snippets", "Runtimes")
+    val tabs = listOf("API Tester", "JSON / YAML", "Regex / Encode", "Snippets", "Runtimes / LSP")
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -122,12 +125,14 @@ fun DevToolsDialog(
                 when (activeTab) {
                     0 -> ApiTesterContent()
                     1 -> JsonToolsContent()
-                    2 -> SnippetsContent(onInsertSnippet = {
+                    2 -> RegexEncodeContent()
+                    3 -> SnippetsContent(onInsertSnippet = {
                         onInsertSnippet(it)
                         onDismiss()
                     })
                     else -> RuntimesContent(
                         report = toolchainReport,
+                        lspServers = lspServers,
                         onRefresh = onRefreshRuntimes,
                         onExportZip = {
                             onDismiss()
@@ -264,26 +269,82 @@ private fun JsonToolsContent() {
 
         OutlinedButton(
             onClick = {
-                runCatching {
-                    val trimmed = input.trim()
-                    val summary = if (trimmed.startsWith("[")) {
-                        "Valid Array: ${JSONArray(trimmed).length()} item(s)"
-                    } else {
-                        val obj = JSONObject(trimmed)
-                        "Valid Object: ${obj.length()} top-level key(s)"
-                    }
-                    result = summary
+                val issues = DevUtilities.validateYamlBasic(input)
+                if (issues.isEmpty()) {
+                    result = "Basic YAML indentation/mapping looks valid"
                     isError = false
-                }.onFailure {
-                    result = "Invalid JSON: ${it.message}"
+                } else {
+                    result = issues.take(4).joinToString("\n")
                     isError = true
                 }
             },
             modifier = Modifier.weight(1f),
-        ) { Text("Check", color = c.textPrimary, fontSize = 11.5.sp) }
+        ) { Text("YAML", color = c.textPrimary, fontSize = 11.5.sp) }
     }
     if (result.isNotBlank()) {
         Text(result, color = if (isError) c.error else c.success, fontSize = 12.sp, fontFamily = JetBrainsMonoFontFamily)
+    }
+}
+
+@Composable
+private fun RegexEncodeContent() {
+    val c = LocalIdeColors.current
+    var pattern by remember { mutableStateOf("\\b[A-Z][a-z]+\\b") }
+    var sample by remember { mutableStateOf("VSCodroid runs Kotlin on Android") }
+    var regexOutput by remember { mutableStateOf("") }
+    var codecInput by remember { mutableStateOf("hello=vscodroid&mode=ide") }
+    var codecOutput by remember { mutableStateOf("") }
+
+    Text("REGEX TESTER", color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+    ToolBoxInput(value = pattern, onValueChange = { pattern = it }, placeholder = "Regex pattern…", singleLine = true)
+    ToolBoxInput(value = sample, onValueChange = { sample = it }, placeholder = "Test input text…", singleLine = false)
+    Button(
+        onClick = {
+            val res = DevUtilities.testRegex(pattern, sample)
+            regexOutput = when {
+                res.error != null -> "Error: ${res.error}"
+                res.matches.isEmpty() -> "No matches."
+                else -> "${res.matches.size} match(es):\n" + res.matches.take(8).joinToString("\n")
+            }
+        },
+        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.editorBg),
+        modifier = Modifier.fillMaxWidth().testTag("regex_run_button"),
+    ) { Text("Test Pattern", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+    if (regexOutput.isNotBlank()) {
+        Text(regexOutput, color = c.textPrimary, fontSize = 11.sp, fontFamily = JetBrainsMonoFontFamily)
+    }
+
+    HorizontalDivider(thickness = 0.5.dp, color = c.border)
+    Text("BASE64 / URL / HASH", color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+    ToolBoxInput(value = codecInput, onValueChange = { codecInput = it }, placeholder = "Text to encode or hash…", singleLine = false)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        OutlinedButton(onClick = { codecOutput = DevUtilities.encodeBase64(codecInput) }) {
+            Text("B64 Enc", color = c.textPrimary, fontSize = 11.sp)
+        }
+        OutlinedButton(onClick = {
+            codecOutput = DevUtilities.decodeBase64(codecInput).getOrElse { "Invalid Base64: ${it.message}" }
+        }) { Text("B64 Dec", color = c.textPrimary, fontSize = 11.sp) }
+        OutlinedButton(onClick = { codecOutput = DevUtilities.encodeUrl(codecInput) }) {
+            Text("URL Enc", color = c.textPrimary, fontSize = 11.sp)
+        }
+        OutlinedButton(onClick = {
+            codecOutput = DevUtilities.decodeUrl(codecInput).getOrElse { "Invalid URL: ${it.message}" }
+        }) { Text("URL Dec", color = c.textPrimary, fontSize = 11.sp) }
+        OutlinedButton(onClick = { codecOutput = "SHA-256: ${DevUtilities.hashDigest(codecInput, "SHA-256")}" }) {
+            Text("SHA-256", color = c.textPrimary, fontSize = 11.sp)
+        }
+    }
+    if (codecOutput.isNotBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.editorBg)
+                .border(1.dp, c.border, RoundedCornerShape(6.dp))
+                .padding(8.dp),
+        ) {
+            Text(codecOutput, color = c.success, fontSize = 11.sp, fontFamily = JetBrainsMonoFontFamily)
+        }
     }
 }
 
@@ -313,6 +374,7 @@ private fun SnippetsContent(onInsertSnippet: (CodeSnippet) -> Unit) {
 @Composable
 private fun RuntimesContent(
     report: DeviceEnvironmentReport,
+    lspServers: List<LspServerDescriptor>,
     onRefresh: () -> Unit,
     onExportZip: () -> Unit,
 ) {
@@ -364,6 +426,32 @@ private fun RuntimesContent(
             Column(modifier = Modifier.weight(1f)) {
                 Text(t.name, color = c.textPrimary, fontSize = 12.sp)
                 Text(if (t.installed) t.path else t.detail, color = c.textMuted, fontSize = 10.sp, fontFamily = JetBrainsMonoFontFamily)
+            }
+        }
+    }
+
+    HorizontalDivider(thickness = 0.5.dp, color = c.border)
+    Text("LANGUAGE SERVERS (LSP PROBE)", color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+    lspServers.forEach { srv ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.editorBg)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (srv.installed) "LSP" else "HEU",
+                color = if (srv.installed) c.success else c.warning,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = JetBrainsMonoFontFamily,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("${srv.language} — ${srv.serverName}", color = c.textPrimary, fontSize = 11.5.sp)
+                Text(if (srv.installed) srv.path else srv.modeLabel, color = c.textMuted, fontSize = 10.sp, fontFamily = JetBrainsMonoFontFamily)
             }
         }
     }

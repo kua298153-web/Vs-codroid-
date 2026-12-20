@@ -115,6 +115,15 @@ fun EditorPane(
     onConsumeInsert: () -> Unit = {},
     pendingJumpLine: Pair<Long, Int>? = null,
     onConsumeJumpLine: () -> Unit = {},
+    notebookRawMode: Boolean = false,
+    datasetRawMode: Boolean = false,
+    pythonKernelAvailable: Boolean = false,
+    onToggleNotebookRaw: () -> Unit = {},
+    onToggleDatasetRaw: () -> Unit = {},
+    onRunNotebookCell: (com.example.data.NotebookCell) -> Unit = {},
+    onRunAllNotebookCells: () -> Unit = {},
+    onExportNotebookToPy: () -> Unit = {},
+    onOpenColab: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalIdeColors.current
@@ -329,6 +338,27 @@ fun EditorPane(
                     language = activeTab.language,
                     allowJs = settings.allowPreviewJs,
                     isDark = c.isDark,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            activeTab.language == LanguageId.IPYNB && !notebookRawMode -> {
+                NotebookWorkbench(
+                    notebookJson = activeTab.content,
+                    kernelAvailable = pythonKernelAvailable,
+                    onNotebookJsonChange = { json -> onContentChange(activeTab.relativePath, json, 1, 1) },
+                    onRunCell = onRunNotebookCell,
+                    onRunAllCells = onRunAllNotebookCells,
+                    onExportPython = onExportNotebookToPy,
+                    onOpenColab = onOpenColab,
+                    onToggleRawJson = onToggleNotebookRaw,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            (activeTab.language == LanguageId.CSV || activeTab.language == LanguageId.TSV || activeTab.language == LanguageId.JSONL) && !datasetRawMode -> {
+                DatasetViewer(
+                    fileName = activeTab.name,
+                    content = activeTab.content,
+                    onToggleRaw = onToggleDatasetRaw,
                     modifier = Modifier.weight(1f),
                 )
             }

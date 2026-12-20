@@ -7,6 +7,7 @@ enum class ActivityTab(val label: String) {
     RUN_DEBUG("Run & Debug"),
     EXTENSIONS("Extensions"),
     OUTLINE("Outline"),
+    NOTEBOOKS("Notebooks & Colab"),
     AI_CHAT("AI Assistant"),
 }
 
@@ -35,6 +36,12 @@ enum class LanguageId(val label: String, val extensions: Set<String>) {
     C_CPP("C/C++", setOf("c", "h", "cpp", "hpp", "cc")),
     GO("Go", setOf("go")),
     RUST("Rust", setOf("rs")),
+    PHP("PHP", setOf("php")),
+    DART("Dart", setOf("dart")),
+    IPYNB("Jupyter Notebook", setOf("ipynb")),
+    CSV("CSV Dataset", setOf("csv")),
+    TSV("TSV Dataset", setOf("tsv")),
+    JSONL("JSONL Dataset", setOf("jsonl")),
     PLAIN("Plain Text", emptySet());
 
     companion object {
@@ -302,6 +309,7 @@ data class IdeUiState(
     val extensionSourceNote: String = "Curated offline catalog",
     val aiMessages: List<AiMessage> = emptyList(),
     val aiState: AiUiState = AiUiState.Idle,
+    val aiIncludeContext: Boolean = false,
     val ctrlActive: Boolean = false,
     val altActive: Boolean = false,
     val shiftActive: Boolean = false,
@@ -312,7 +320,9 @@ data class IdeUiState(
     val showDevTools: Boolean = false,
     val terminalRunning: Boolean = false,
     val useCrlf: Boolean = false,
-    val activeToolTab: Int = 0, // 0=API Tester, 1=JSON Tools, 2=Snippets, 3=Runtimes
+    val activeToolTab: Int = 0, // 0=API Tester, 1=JSON/YAML, 2=Regex/Encode, 3=Snippets, 4=Runtimes
+    val notebookRawMode: Boolean = false,
+    val datasetRawMode: Boolean = false,
     val snackbarMessage: String? = null,
 ) {
     val activeTab: OpenTab? get() = openTabs.firstOrNull { it.relativePath == activeTabPath }

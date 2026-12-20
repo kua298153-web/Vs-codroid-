@@ -1,12 +1,11 @@
 # Security Review — VSCodroid
 
 ## Controls Verified in Code
-1. **Workspace Path Traversal & Symlink Guard (`SecurityGuards.kt`, `WorkspaceRepository.kt`)**: All file reads/writes/deletes/renames canonicalize paths and verify strict containment inside the active workspace root.
-2. **Zip Slip Protection (`SecurityGuards.kt`)**: Archive extraction validates every ZIP entry's canonical destination stays inside the target directory before writing bytes.
-3. **Terminal Command Safety (`TerminalEngine.kt`)**:
-   - Workspace built-ins validate canonical boundaries before mutating files.
-   - `/system/bin/sh` runs with bounded execution timeout (10s), explicit user cancellation (`destroyForcibly()`), separate stdout/stderr buffers (32 KB cap), and secret redaction for common token patterns (`Bearer ...`, `sk-...`, `ghp_...`).
-4. **WebView Isolation (`PreviewPane.kt`)**: `allowFileAccess = false`, `allowContentAccess = false`, `allowFileAccessFromFileURLs = false`, `allowUniversalAccessFromFileURLs = false`, `MIXED_CONTENT_NEVER_ALLOW`, JS off by default, zero `@JavascriptInterface` objects.
-5. **Secrets & Credentials**: Zero API keys, tokens, or signing passwords in source or Gradle files. Firebase setup was declined; no direct Gemini REST client exists.
-6. **Network Least Privilege**: Only `INTERNET` and `ACCESS_NETWORK_STATE` declared; no public localhost server exposed. All Open VSX requests use HTTPS with timeouts.
-7. **API Tester Safety (`ApiTester.kt`)**: Rejects non-HTTP/HTTPS schemes (`file://`, `content://`, `javascript://`), enforces 10s timeout, and caps response body reads at 128 KB.
+- **Path Traversal & Zip Slip (`SecurityGuards.kt`)**: Canonical path containment on all workspace file/terminal operations; Zip Slip validation rejects absolute paths, null bytes, and `..` traversal.
+- **Google Colab & OAuth Safety (`ColabIntegration.kt`)**: All Colab sign-in/cloud sessions launch in the user's **external browser** via `Intent.ACTION_VIEW`. Zero embedded WebView Google login, zero undocumented endpoints, zero hardcoded OAuth secrets.
+- **Validated Public GitHub Notebook Fetch (`ColabIntegration.kt`)**: Strict `owner`/`repo`/`branch`/`path` regex validation, `.ipynb` extension requirement, HTTPS-only OkHttp fetch, **2 MB cap**, and JSON `nbformat` validation before writing to workspace.
+- **Notebook Output Isolation (`NotebookWorkbench.kt`)**: Raw HTML and SVG outputs are preserved losslessly in `.ipynb` JSON but **never executed** inside an unsafe WebView; inline PNG/JPEG base64 previews are size-capped.
+- **Secret Redaction (`SecurityGuards.kt`, `TerminalEngine.kt`, `NotebookEngine.kt`, `ApiTester.kt`)**: Redacts `Bearer`, `sk-`, `ghp_`, and `AIza` tokens from shell output, API response headers, and local Python output.
+- **AI Privacy Consent (`IdeModels.kt`, `IdeViewModel.kt`, `SidebarPanel.kt`)**: `aiIncludeContext` defaults to `false`. Active file contents are never passed into AI prompts unless the user explicitly toggles consent ON. Firebase AI Logic setup remains declined with zero embedded API keys.
+- **Sandboxed Preview (`PreviewPane.kt`)**: `allowFileAccess=false`, `allowContentAccess=false`, `MIXED_CONTENT_NEVER_ALLOW`, JS off by default, zero `@JavascriptInterface`.
+- **Android Least Privilege & minSdk Compatibility**: Zero broad media/storage permissions (SAF only). `DevUtilities` uses `android.util.Base64` for full `minSdk = 24` compatibility.

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.ListAlt
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.filled.AccountTree
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.ListAlt
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +71,7 @@ fun ActivityBar(
                     ActivityTab.RUN_DEBUG -> if (isSelected) Icons.Filled.BugReport else Icons.Outlined.BugReport
                     ActivityTab.EXTENSIONS -> if (isSelected) Icons.Filled.Extension else Icons.Outlined.Extension
                     ActivityTab.OUTLINE -> if (isSelected) Icons.Filled.ListAlt else Icons.Outlined.ListAlt
+                    ActivityTab.NOTEBOOKS -> if (isSelected) Icons.Filled.Science else Icons.Outlined.Science
                     ActivityTab.AI_CHAT -> if (isSelected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
                 }
                 Box(
