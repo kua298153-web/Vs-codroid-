@@ -76,9 +76,9 @@ object ToolchainManager {
             val p = ProcessBuilder("/system/bin/sh", "-c", "command -v ${name.replace(Regex("[^a-zA-Z0-9._-]"), "")}")
                 .redirectErrorStream(true)
                 .start()
-            val ok = p.waitFor(2, TimeUnit.SECONDS)
+            val ok = ProcessCompat.waitFor(p, 2, TimeUnit.SECONDS)
             if (!ok) {
-                p.destroyForcibly()
+                ProcessCompat.destroyForcibly(p)
                 return@runCatching null
             }
             val out = p.inputStream.bufferedReader().use { it.readText().trim() }

@@ -83,9 +83,9 @@ class RuntimeManager(
             val proc = ProcessBuilder(probeFile.absolutePath)
                 .redirectErrorStream(true)
                 .start()
-            val finished = proc.waitFor(3, TimeUnit.SECONDS)
+            val finished = ProcessCompat.waitFor(proc, 3, TimeUnit.SECONDS)
             if (!finished) {
-                proc.destroyForcibly()
+                ProcessCompat.destroyForcibly(proc)
                 return@runCatching false
             }
             val out = proc.inputStream.bufferedReader().use { it.readText().trim() }
@@ -269,9 +269,9 @@ class RuntimeManager(
                 .directory(activeDir)
                 .redirectErrorStream(true)
                 .start()
-            val finished = proc.waitFor(5, TimeUnit.SECONDS)
+            val finished = ProcessCompat.waitFor(proc, 5, TimeUnit.SECONDS)
             if (!finished) {
-                proc.destroyForcibly()
+                ProcessCompat.destroyForcibly(proc)
                 return@runCatching RuntimeInstallState(
                     entry, RuntimeHealthStatus.BROKEN, activeDir.absolutePath, binary.absolutePath,
                     lastError = "Smoke test timed out",

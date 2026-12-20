@@ -3,7 +3,8 @@
 ## Current Readiness: Beta / Engineering Preview (Option B Hybrid Native IDE)
 
 ### Passing Gates (Verified in Build Container)
-- Debug APK compiles cleanly (`compile_applet` succeeded with Eclipse JGit `5.13.3` + OkHttp WebSocket + Compose M3).
+- Debug APK compiles and builds cleanly (`:app:assembleDebug` **BUILD SUCCESSFUL** with Eclipse JGit `5.13.3` + OkHttp WebSocket + Compose M3).
+- Android Lint passes (`:app:lintDebug`: **0 errors**, 56 warnings, 1 hint; API 24 compatibility enforced via `ProcessCompat.kt`).
 - **32/32 JVM & Robolectric unit/integration tests pass** (`0` failed, `0` errors, `0` skipped).
 - Security hygiene preserved: SAF-only storage (no broad media/storage permissions), hardened WebView preview, HTTPS enforcement for runtime downloads/Git clone/remote Jupyter, SHA-256 verification, Zip Slip/absolute path rejection, secret redaction, zero hardcoded API keys.
 - Signing config, `applicationId` (`com.aistudio.vscodroid.kxrqvn`), `namespace` (`com.example`), `minSdk 24`, and `targetSdk 37` preserved.

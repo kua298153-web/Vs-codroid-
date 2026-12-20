@@ -38,7 +38,7 @@ class LocalPersistentPythonKernel {
     private val lock = Any()
 
     val isRunning: Boolean
-        get() = process?.isAlive == true
+        get() = ProcessCompat.isAlive(process)
 
     fun start(workingDir: File): Result<Unit> = synchronized(lock) {
         runCatching {
@@ -212,8 +212,8 @@ class LocalPersistentPythonKernel {
         runCatching { reader?.close() }
         writer = null
         reader = null
-        if (!runCatching { proc.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
-            runCatching { proc.destroyForcibly() }
+        if (!runCatching { ProcessCompat.waitFor(proc, 500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+            runCatching { ProcessCompat.destroyForcibly(proc) }
         }
         process = null
     }

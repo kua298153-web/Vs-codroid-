@@ -496,9 +496,9 @@ object NotebookEngine {
             }
             tOut.start()
             tErr.start()
-            val finished = proc.waitFor(15, TimeUnit.SECONDS)
+            val finished = ProcessCompat.waitFor(proc, 15, TimeUnit.SECONDS)
             if (!finished) {
-                proc.destroyForcibly()
+                ProcessCompat.destroyForcibly(proc)
                 val rawErr = JSONObject().put("output_type", "stream").put("name", "stderr")
                     .put("text", JSONArray().put("Execution timed out after 15s.\n"))
                 return@runCatching cell.copy(

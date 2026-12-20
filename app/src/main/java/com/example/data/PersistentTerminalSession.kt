@@ -100,7 +100,7 @@ class PersistentTerminalSession(
     val state: StateFlow<PersistentTerminalSnapshot> = _state.asStateFlow()
 
     override val isAlive: Boolean
-        get() = running.get() && (process?.isAlive == true)
+        get() = running.get() && ProcessCompat.isAlive(process)
 
     fun addLineListener(listener: (TerminalLine) -> Unit) {
         listeners.add(listener)
@@ -171,7 +171,7 @@ class PersistentTerminalSession(
         running.set(false)
         runCatching { writer?.close() }
         writer = null
-        runCatching { proc.destroyForcibly() }
+        runCatching { ProcessCompat.destroyForcibly(proc) }
         process = null
         publishSnapshot(exitCode = -9)
     }

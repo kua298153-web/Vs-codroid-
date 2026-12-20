@@ -280,7 +280,7 @@ class TerminalEngine(
 
     fun cancelActiveProcess(): Boolean {
         val proc = activeProcess ?: return false
-        proc.destroyForcibly()
+        ProcessCompat.destroyForcibly(proc)
         activeProcess = null
         return true
     }
@@ -439,9 +439,9 @@ class TerminalEngine(
             outThread.start()
             errThread.start()
 
-            val finished = process.waitFor(10, TimeUnit.SECONDS)
+            val finished = ProcessCompat.waitFor(process, 10, TimeUnit.SECONDS)
             if (!finished) {
-                process.destroyForcibly()
+                ProcessCompat.destroyForcibly(process)
                 activeProcess = null
                 return@withContext TerminalCommandResult(listOf(error("Command timed out after 10s.")))
             }

@@ -30,13 +30,14 @@ Identity preserved: `namespace = "com.example"`, `applicationId = "com.aistudio.
 
 ## Verification Results
 
-- `compile_applet` (Gradle debug build): **BUILD SUCCESSFUL**
 - `./gradlew :app:testDebugUnitTest`: **32/32 passed** (`0` failures, `0` errors, `0` skipped)
   - `ExampleRobolectricTest`: 1
   - `ExampleUnitTest`: 1
   - `VSCodroidEnginesTest`: 15
   - `VSCodroidWorkstationTest`: 6
   - `VSCodroidWorkstationUpgradeTest`: 9
+- `./gradlew :app:lintDebug`: **PASSED — 0 errors**, 56 warnings, 1 hint (fixed 16 API-26 `Process` `NewApi` errors via `ProcessCompat.kt` for `minSdk 24` and 1 `UnusedMaterial3ScaffoldPaddingParameter` error in `VSCodroidScreen.kt`).
+- `./gradlew :app:assembleDebug`: **BUILD SUCCESSFUL**
 - **Not Executed / Requires Physical Android Device or Remote Server:**
   - Native `forkpty()` JNI build (NDK/CMake absent in container) and interactive curses apps (`vim`, `htop`).
   - Physical Android API 29+ W^X `noexec` & `nativeLibraryDir` runtime execution test.
