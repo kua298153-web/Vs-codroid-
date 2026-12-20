@@ -8,6 +8,9 @@ import com.example.data.AiRepository
 import com.example.data.CodeFormatter
 import com.example.data.ColabGitHubRef
 import com.example.data.ColabIntegration
+import com.example.data.DapAdapterRegistry
+import com.example.data.DapEvent
+import com.example.data.DapSession
 import com.example.data.DatasetEngine
 import com.example.data.DeviceEnvironmentReport
 import com.example.data.DiagnosticsEngine
@@ -27,6 +30,8 @@ import com.example.data.LspServerDescriptor
 import com.example.data.NotebookCell
 import com.example.data.NotebookEngine
 import com.example.data.PlaceholderAiRepository
+import com.example.data.ProcessCompat
+import com.example.data.ProcessHandle
 import com.example.data.PythonDependency
 import com.example.data.RuntimeManager
 import com.example.data.SettingsStore
@@ -41,6 +46,7 @@ import com.example.model.AiMessage
 import com.example.model.AiUiState
 import com.example.model.BottomTab
 import com.example.model.DebugFrame
+import com.example.model.DebugMode
 import com.example.model.DebugState
 import com.example.model.Diagnostic
 import com.example.model.DiffLine
@@ -51,9 +57,14 @@ import com.example.model.LanguageId
 import com.example.model.LaunchConfig
 import com.example.model.OpenTab
 import com.example.model.TaskConfig
+import com.example.model.TaskRunRecord
+import com.example.model.TaskRunStatus
 import com.example.model.TerminalLine
 import com.example.model.TerminalLineKind
 import com.example.model.TerminalSession
+import com.example.model.TestResultItem
+import com.example.model.TestStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +89,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val taskRunner = TaskRunner(workspaceRepo)
     private val extensionRepo = ExtensionRepository()
     val aiRepository: AiRepository = PlaceholderAiRepository()
+
+    @Volatile private var activeTaskHandle: ProcessHandle? = null
+    @Volatile private var activeTestHandle: ProcessHandle? = null
+    @Volatile private var activeDapSession: DapSession? = null
+    @Volatile private var activeDapProcess: Process? = null
 
     private val _uiState = MutableStateFlow(IdeUiState())
     val uiState: StateFlow<IdeUiState> = _uiState.asStateFlow()
@@ -214,18 +230,25 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         val backend = gitService.activeBackend(workspaceRoot)
         _gitBackend.value = backend
         val git = if (backend == GitBackendKind.JGIT) gitService.loadState(workspaceRoot) else gitRepo.loadState(workspaceRoot)
-        val tasks = taskRunner.loadTasks(workspaceRoot)
-        val launches = taskRunner.loadLaunchConfigs(workspaceRoot)
+        val taskLoad = taskRunner.loadTasksWithDiagnostics(workspaceRoot)
+        val launchLoad = taskRunner.loadLaunchConfigsWithDiagnostics(workspaceRoot)
+        val detectedRunners = taskRunner.detectTestRunners(workspaceRoot).map { it.label }
         val diagnostics = scanAllDiagnostics(workspaceRoot)
         _pythonDependencies.value = DatasetEngine.parsePythonDependencies(workspaceRoot)
 
         _uiState.update { state ->
+            val retainedSelection = state.selectedTaskLabel?.takeIf { sel ->
+                taskLoad.tasks.any { it.label == sel }
+            } ?: taskLoad.tasks.firstOrNull()?.label
             state.copy(
                 workspaces = workspaces,
                 fileTree = tree,
                 gitState = git,
-                tasks = tasks,
-                launchConfigs = launches,
+                tasks = taskLoad.tasks,
+                selectedTaskLabel = retainedSelection,
+                taskLoadError = taskLoad.error ?: launchLoad.error,
+                launchConfigs = launchLoad.configs,
+                availableTestRunners = detectedRunners,
                 diagnostics = diagnostics,
             )
         }
@@ -917,101 +940,409 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Tasks, Debug & Testing
-    fun runTask(task: TaskConfig) {
-        appendOutput("[task] Running '${task.label}' (${task.type})…")
-        when (task.type) {
-            "diagnostics" -> {
-                val issues = scanAllDiagnostics(currentWorkspaceRoot())
-                _uiState.update {
-                    it.copy(
-                        diagnostics = issues,
-                        bottomPanelVisible = true,
-                        activeBottomTab = BottomTab.PROBLEMS,
-                    )
-                }
-                appendOutput("[task] Diagnostics complete: ${issues.size} issue(s)")
-            }
-            "test" -> runAllTests()
-            else -> {
-                _uiState.update { it.copy(bottomPanelVisible = true, activeBottomTab = BottomTab.TERMINAL) }
-                runTerminalCommand(task.command)
-            }
-        }
+    fun selectTask(label: String) {
+        _uiState.update { it.copy(selectedTaskLabel = label) }
     }
 
-    fun runAllTests() {
-        val results = taskRunner.discoverAndRunTests(currentWorkspaceRoot())
-        val passed = results.count { it.status == com.example.model.TestStatus.PASSED }
-        appendOutput("[test] Executed ${results.size} check(s): $passed passed, ${results.size - passed} failed")
-        _uiState.update {
-            it.copy(
-                testResults = results,
-                bottomPanelVisible = true,
-                activeBottomTab = BottomTab.TESTS,
+    fun reloadTasksConfig() {
+        val root = currentWorkspaceRoot()
+        val taskLoad = taskRunner.loadTasksWithDiagnostics(root)
+        val launchLoad = taskRunner.loadLaunchConfigsWithDiagnostics(root)
+        val runners = taskRunner.detectTestRunners(root).map { it.label }
+        _uiState.update { state ->
+            val selected = state.selectedTaskLabel?.takeIf { sel ->
+                taskLoad.tasks.any { it.label == sel }
+            } ?: taskLoad.tasks.firstOrNull()?.label
+            state.copy(
+                tasks = taskLoad.tasks,
+                selectedTaskLabel = selected,
+                taskLoadError = taskLoad.error ?: launchLoad.error,
+                launchConfigs = launchLoad.configs,
+                availableTestRunners = runners,
+                snackbarMessage = taskLoad.error ?: launchLoad.error ?: "Reloaded ${taskLoad.tasks.size} task(s)",
             )
         }
     }
 
-    fun startDebugSession(config: LaunchConfig) {
-        val tab = _uiState.value.openTabs.firstOrNull { it.relativePath == config.program }
-            ?: run {
-                openFile(config.program)
-                _uiState.value.activeTab
-            }
-        val content = tab?.content.orEmpty()
-        val lines = content.split('\n')
-        val firstBp = tab?.breakpoints?.minOrNull() ?: lines.indexOfFirst { it.contains("fun ") || it.contains("def ") }.takeIf { it >= 0 }?.plus(1) ?: 1
-        val symbols = SymbolExtractor.extract(content, tab?.language ?: LanguageId.PLAIN)
-        val frame = DebugFrame(
-            functionName = symbols.firstOrNull { it.line <= firstBp }?.name ?: "<top-level>",
-            file = config.program,
-            line = firstBp,
-            locals = mapOf(
-                "args" to config.args.joinToString(", ").ifBlank { "[]" },
-                "lineCount" to lines.size.toString(),
-                "breakpoints" to (tab?.breakpoints?.size ?: 0).toString(),
-            ),
+    fun clearOutput() {
+        _uiState.update { it.copy(outputLines = emptyList()) }
+    }
+
+    fun runTask(task: TaskConfig) {
+        if (activeTaskHandle != null) {
+            postMessage("Another task is currently running. Stop it first.")
+            return
+        }
+        val root = currentWorkspaceRoot()
+        val allTasks = _uiState.value.tasks
+        val handle = ProcessHandle()
+        activeTaskHandle = handle
+        val startRecord = TaskRunRecord(
+            id = "run-${UUID.randomUUID().toString().take(8)}",
+            taskLabel = task.label,
+            commandLine = if (task.args.isEmpty()) task.command else "${task.command} ${task.args.joinToString(" ")}",
+            status = TaskRunStatus.RUNNING,
+            startTimeMs = System.currentTimeMillis(),
         )
+        _uiState.update {
+            it.copy(
+                selectedTaskLabel = task.label,
+                activeTaskRun = startRecord,
+                bottomPanelVisible = true,
+                activeBottomTab = BottomTab.OUTPUT,
+            )
+        }
+        appendOutput("[task] Starting '${task.label}' (${task.type})…")
+        appendTerminalStreamLine("[task] >>> ${task.label}", TerminalLineKind.SYSTEM)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = taskRunner.executeTask(
+                    workspaceRoot = root,
+                    target = task,
+                    allTasks = allTasks,
+                    handle = handle,
+                    onLogLine = { stream, line ->
+                        val prefix = when (stream) {
+                            "stderr" -> "[err] "
+                            else -> ""
+                        }
+                        appendOutput("$prefix$line")
+                        val termKind = when (stream) {
+                            "stderr" -> TerminalLineKind.ERROR
+                            "system" -> TerminalLineKind.SYSTEM
+                            else -> TerminalLineKind.OUTPUT
+                        }
+                        appendTerminalStreamLine(line, termKind)
+                    },
+                    scanDiagnostics = { ws -> scanAllDiagnostics(ws) },
+                )
+
+                _uiState.update { state ->
+                    val mergedDiagnostics = if (task.type == "diagnostics") {
+                        result.diagnostics
+                    } else if (result.diagnostics.isNotEmpty()) {
+                        (result.diagnostics + state.diagnostics)
+                            .distinctBy { "${it.relativePath}:${it.line}:${it.col}:${it.message}" }
+                            .take(250)
+                    } else {
+                        state.diagnostics
+                    }
+                    val targetTab = when {
+                        task.type == "diagnostics" -> BottomTab.PROBLEMS
+                        task.type == "test" -> BottomTab.TESTS
+                        result.diagnostics.isNotEmpty() && result.record.status == TaskRunStatus.FAILED -> BottomTab.PROBLEMS
+                        else -> state.activeBottomTab
+                    }
+                    val summaryMsg = buildString {
+                        append("Task '${task.label}': ${result.record.status.label}")
+                        if (result.record.exitCode != null) append(" (exit ${result.record.exitCode})")
+                        if (result.record.errorSummary.isNotBlank()) append(" — ${result.record.errorSummary}")
+                    }
+                    state.copy(
+                        activeTaskRun = result.record,
+                        taskHistory = (listOf(result.record) + state.taskHistory).take(20),
+                        diagnostics = mergedDiagnostics,
+                        activeBottomTab = targetTab,
+                        snackbarMessage = summaryMsg,
+                    )
+                }
+            } finally {
+                activeTaskHandle = null
+            }
+        }
+    }
+
+    fun cancelActiveTask() {
+        val handle = activeTaskHandle
+        if (handle != null && handle.cancel()) {
+            appendOutput("[task] Cancellation requested…")
+            postMessage("Cancelling running task…")
+        }
+    }
+
+    fun runAllTests() {
+        if (activeTestHandle != null) {
+            postMessage("Tests are already running.")
+            return
+        }
+        val root = currentWorkspaceRoot()
+        val handle = ProcessHandle()
+        activeTestHandle = handle
+        _uiState.update {
+            it.copy(
+                testsRunning = true,
+                testResults = listOf(
+                    TestResultItem(
+                        name = "Detecting & running real test runners…",
+                        file = root.name,
+                        status = TestStatus.RUNNING,
+                        detail = "Checking Gradle, Python pytest/unittest, and Node.js runners",
+                        runner = "probe",
+                    )
+                ),
+                bottomPanelVisible = true,
+                activeBottomTab = BottomTab.TESTS,
+            )
+        }
+        appendOutput("[test] Probing executable test runners in ${root.name}…")
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val runners = taskRunner.detectTestRunners(root).map { it.label }
+                val results = taskRunner.runTests(
+                    workspaceRoot = root,
+                    handle = handle,
+                    onLogLine = { stream, line ->
+                        val prefix = if (stream == "stderr") "[err] " else ""
+                        appendOutput("$prefix$line")
+                    },
+                )
+                val passed = results.count { it.status == TestStatus.PASSED }
+                val failed = results.count { it.status == TestStatus.FAILED }
+                val notRun = results.count { it.status == TestStatus.NOT_RUN }
+                val unsupported = results.count { it.status == TestStatus.UNSUPPORTED }
+                val cancelled = results.count { it.status == TestStatus.CANCELLED }
+                val summary = buildString {
+                    append("$passed passed, $failed failed")
+                    if (notRun > 0) append(", $notRun not run")
+                    if (unsupported > 0) append(", $unsupported unsupported")
+                    if (cancelled > 0) append(", $cancelled cancelled")
+                }
+                appendOutput("[test] Complete: $summary")
+                _uiState.update {
+                    it.copy(
+                        testsRunning = false,
+                        availableTestRunners = runners,
+                        testResults = results,
+                        snackbarMessage = "Tests: $summary",
+                    )
+                }
+            } finally {
+                activeTestHandle = null
+                _uiState.update { it.copy(testsRunning = false) }
+            }
+        }
+    }
+
+    fun cancelTests() {
+        val handle = activeTestHandle
+        if (handle != null && handle.cancel()) {
+            appendOutput("[test] Cancelling test run…")
+            postMessage("Cancelling tests…")
+        }
+    }
+
+    fun startDebugSession(config: LaunchConfig) {
+        stopDebugSessionInternal(silent = true)
+        val adapter = DapAdapterRegistry.findAdapterForType(config.type)
+        if (adapter == null) {
+            val installedList = DapAdapterRegistry.probeAdapters().filter { it.installed }.joinToString { it.displayName }
+            val msg = if (installedList.isBlank()) {
+                "Debugging UNSUPPORTED: no compatible DAP adapter binary installed for '${config.type}'. Install a supported adapter (e.g., debugpy, kotlin-debug-adapter, js-debug-adapter) to enable real stepping and breakpoints."
+            } else {
+                "Debugging UNSUPPORTED for '${config.type}'. Installed adapters: $installedList."
+            }
+            _uiState.update {
+                it.copy(
+                    bottomPanelVisible = true,
+                    activeBottomTab = BottomTab.DEBUG_CONSOLE,
+                    debugState = DebugState(
+                        isRunning = false,
+                        mode = DebugMode.UNSUPPORTED,
+                        isDapSupported = false,
+                        configName = config.name,
+                        statusMessage = msg,
+                        traceLines = listOf(
+                            "[dap] UNSUPPORTED — static trace simulation disabled.",
+                            "[dap] Requested config: '${config.name}' (type='${config.type}', program='${config.program}')",
+                            "[dap] $msg",
+                        ),
+                    ),
+                    snackbarMessage = "Debugging unsupported: no DAP adapter for '${config.type}'",
+                )
+            }
+            appendOutput("[dap] $msg")
+            return
+        }
+
+        val root = currentWorkspaceRoot()
+        val tabBreakpoints = _uiState.value.openTabs
+            .firstOrNull { it.relativePath == config.program }
+            ?.breakpoints
+            .orEmpty()
+
         _uiState.update {
             it.copy(
                 bottomPanelVisible = true,
                 activeBottomTab = BottomTab.DEBUG_CONSOLE,
                 debugState = DebugState(
-                    isRunning = true,
+                    isRunning = false,
+                    mode = DebugMode.CONNECTING,
+                    isDapSupported = true,
+                    adapterName = adapter.displayName,
                     configName = config.name,
-                    currentLine = firstBp,
-                    callStack = listOf(frame),
-                    watchValues = mapOf("file" to config.program, "line" to "$firstBp"),
-                    traceLines = listOf(
-                        "[trace] Started '${config.name}' (static step-trace inspector)",
-                        "[trace] Paused at ${config.program}:$firstBp",
-                    ),
+                    statusMessage = "Connecting to ${adapter.displayName} (${adapter.path})…",
+                    traceLines = listOf("[dap] Launching ${adapter.displayName}: ${adapter.path}"),
                 ),
             )
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val pb = ProcessBuilder(listOf(adapter.path))
+                    .directory(root)
+                    .redirectErrorStream(false)
+                pb.environment().putAll(config.env)
+                val proc = pb.start()
+                activeDapProcess = proc
+                val session = DapSession(proc.inputStream, proc.outputStream, adapter.debugType)
+                activeDapSession = session
+
+                session.addEventListener { evt ->
+                    when (evt) {
+                        is DapEvent.Output -> appendDebugTrace("[${evt.category}] ${evt.text.trimEnd()}")
+                        is DapEvent.Stopped -> {
+                            appendDebugTrace("[dap] Stopped (${evt.reason}, thread ${evt.threadId})")
+                            viewModelScope.launch(Dispatchers.IO) {
+                                val frames = session.stackTrace(evt.threadId)
+                                val top = frames.firstOrNull()
+                                _uiState.update { st ->
+                                    st.copy(
+                                        debugState = st.debugState.copy(
+                                            isRunning = true,
+                                            mode = DebugMode.ACTIVE,
+                                            currentLine = top?.line ?: st.debugState.currentLine,
+                                            callStack = frames,
+                                            statusMessage = "Paused (${evt.reason})",
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        is DapEvent.Exited -> appendDebugTrace("[dap] Debuggee exited with code ${evt.exitCode}")
+                        is DapEvent.Terminated -> {
+                            appendDebugTrace("[dap] Session terminated.")
+                            _uiState.update { st ->
+                                st.copy(
+                                    debugState = st.debugState.copy(
+                                        isRunning = false,
+                                        mode = DebugMode.STOPPED,
+                                        statusMessage = "Session terminated",
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val initRes = session.initialize()
+                if (initRes.isFailure) {
+                    throw initRes.exceptionOrNull() ?: IllegalStateException("DAP initialize failed")
+                }
+                val programAbs = File(root, config.program).canonicalPath
+                val launchRes = session.launch(programAbs, config.args, root, config.stopOnEntry)
+                if (launchRes.isFailure) {
+                    throw launchRes.exceptionOrNull() ?: IllegalStateException("DAP launch failed")
+                }
+                if (tabBreakpoints.isNotEmpty()) {
+                    session.setBreakpoints(programAbs, tabBreakpoints)
+                }
+                session.configurationDone()
+
+                _uiState.update { st ->
+                    st.copy(
+                        debugState = st.debugState.copy(
+                            isRunning = true,
+                            mode = DebugMode.ACTIVE,
+                            statusMessage = "Connected to ${adapter.displayName}",
+                            traceLines = (st.debugState.traceLines + "[dap] Connected and running ${config.program}").takeLast(120),
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                stopDebugSessionInternal(silent = true)
+                val err = e.message ?: "Failed to connect DAP adapter"
+                _uiState.update { st ->
+                    st.copy(
+                        debugState = DebugState(
+                            isRunning = false,
+                            mode = DebugMode.ERROR,
+                            isDapSupported = true,
+                            adapterName = adapter.displayName,
+                            configName = config.name,
+                            statusMessage = err,
+                            traceLines = listOf("[dap] ERROR: $err"),
+                        ),
+                        snackbarMessage = "DAP error: $err",
+                    )
+                }
+            }
         }
     }
 
     fun stepDebugLine() {
+        val session = activeDapSession
         val debug = _uiState.value.debugState
-        if (!debug.isRunning) return
-        val file = debug.callStack.firstOrNull()?.file ?: return
-        val lines = workspaceRepo.readFile(currentWorkspaceRoot(), file).split('\n')
-        val nextLine = (debug.currentLine + 1).coerceAtMost(lines.size.coerceAtLeast(1))
-        val preview = lines.getOrNull(nextLine - 1)?.trim().orEmpty()
-        _uiState.update { state ->
-            state.copy(
-                debugState = debug.copy(
-                    currentLine = nextLine,
-                    callStack = debug.callStack.mapIndexed { idx, f -> if (idx == 0) f.copy(line = nextLine) else f },
-                    watchValues = debug.watchValues + ("line" to "$nextLine") + ("expr" to preview.take(36)),
-                    traceLines = (debug.traceLines + "[step] $file:$nextLine → $preview").takeLast(80),
+        if (session == null || debug.mode != DebugMode.ACTIVE || !debug.isRunning) {
+            postMessage("No active DAP debug session to step.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = session.next()
+            if (res.isFailure) {
+                appendDebugTrace("[dap] Step failed: ${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun stopDebugSession() {
+        stopDebugSessionInternal(silent = false)
+    }
+
+    private fun stopDebugSessionInternal(silent: Boolean) {
+        val session = activeDapSession
+        val proc = activeDapProcess
+        activeDapSession = null
+        activeDapProcess = null
+        if (session != null || proc != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { session?.disconnect() }
+                proc?.let { runCatching { ProcessCompat.destroyForcibly(it) } }
+            }
+        }
+        if (!silent) {
+            _uiState.update {
+                it.copy(
+                    debugState = DebugState(
+                        isRunning = false,
+                        mode = DebugMode.STOPPED,
+                        statusMessage = "Debug session stopped.",
+                        traceLines = listOf("[dap] Session stopped."),
+                    )
+                )
+            }
+        }
+    }
+
+    private fun appendDebugTrace(line: String) {
+        _uiState.update { st ->
+            st.copy(
+                debugState = st.debugState.copy(
+                    traceLines = (st.debugState.traceLines + line).takeLast(120)
                 )
             )
         }
     }
 
-    fun stopDebugSession() {
-        _uiState.update { it.copy(debugState = DebugState(isRunning = false, traceLines = listOf("[trace] Session stopped."))) }
+    private fun appendTerminalStreamLine(text: String, kind: TerminalLineKind) {
+        _uiState.update { state ->
+            val activeId = state.activeTerminal?.id ?: return@update state
+            val updated = state.terminalSessions.map { s ->
+                if (s.id != activeId) s else s.copy(lines = (s.lines + TerminalLine(text, kind)).takeLast(500))
+            }
+            state.copy(terminalSessions = updated)
+        }
     }
 
     // Extensions (Open VSX)
@@ -1410,6 +1741,10 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        activeTaskHandle?.cancel()
+        activeTestHandle?.cancel()
+        runCatching { activeDapSession?.close() }
+        activeDapProcess?.let { runCatching { ProcessCompat.destroyForcibly(it) } }
         localPythonKernel.stop()
     }
 }

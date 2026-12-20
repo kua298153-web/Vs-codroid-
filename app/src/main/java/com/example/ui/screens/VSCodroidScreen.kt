@@ -223,6 +223,10 @@ fun VSCodroidScreen(
                                     onConvertActivePyToNotebook = viewModel::convertActivePyToNotebook,
                                     onOpenColabUrl = viewModel::openExternalBrowserUrl,
                                     onImportGitHubNotebook = viewModel::importGitHubNotebook,
+                                    onSelectTask = viewModel::selectTask,
+                                    onCancelTask = viewModel::cancelActiveTask,
+                                    onReloadTasks = viewModel::reloadTasksConfig,
+                                    onCancelTests = viewModel::cancelTests,
                                     modifier = Modifier.width(sidebarWidth),
                                 )
                                 VerticalDivider(thickness = 1.dp, color = c.border)
@@ -337,6 +341,11 @@ fun VSCodroidScreen(
                                         onStepDebug = viewModel::stepDebugLine,
                                         onStopDebug = viewModel::stopDebugSession,
                                         onRunTests = viewModel::runAllTests,
+                                        activeTaskRun = state.activeTaskRun,
+                                        testsRunning = state.testsRunning,
+                                        onCancelTask = viewModel::cancelActiveTask,
+                                        onClearOutput = viewModel::clearOutput,
+                                        onCancelTests = viewModel::cancelTests,
                                         modifier = Modifier.height(bottomPanelHeight),
                                     )
                                 }
@@ -401,6 +410,10 @@ fun VSCodroidScreen(
                                         onConvertActivePyToNotebook = viewModel::convertActivePyToNotebook,
                                         onOpenColabUrl = viewModel::openExternalBrowserUrl,
                                         onImportGitHubNotebook = viewModel::importGitHubNotebook,
+                                        onSelectTask = viewModel::selectTask,
+                                        onCancelTask = viewModel::cancelActiveTask,
+                                        onReloadTasks = viewModel::reloadTasksConfig,
+                                        onCancelTests = viewModel::cancelTests,
                                         modifier = Modifier.width(sidebarWidth),
                                     )
                                     VerticalDivider(thickness = 1.dp, color = c.border)

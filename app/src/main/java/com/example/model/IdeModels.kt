@@ -203,16 +203,53 @@ data class ExtensionItem(
 
 data class TaskConfig(
     val label: String,
-    val type: String,
+    val type: String, // "shell" | "process" | "diagnostics" | "test"
     val command: String,
     val description: String = "",
+    val args: List<String> = emptyList(),
+    val cwd: String? = null,
+    val env: Map<String, String> = emptyMap(),
+    val group: String? = null,
+    val dependsOn: List<String> = emptyList(),
+    val problemMatcher: List<String> = emptyList(),
+    val timeoutSeconds: Int = 60,
+    val isBuiltIn: Boolean = false,
 )
+
+enum class TaskRunStatus(val label: String) {
+    PENDING("Pending"),
+    RUNNING("Running"),
+    SUCCEEDED("Succeeded"),
+    FAILED("Failed"),
+    CANCELLED("Cancelled"),
+    TIMED_OUT("Timed out"),
+    UNSUPPORTED("Unsupported"),
+}
+
+data class TaskRunRecord(
+    val id: String,
+    val taskLabel: String,
+    val commandLine: String,
+    val status: TaskRunStatus,
+    val startTimeMs: Long,
+    val endTimeMs: Long? = null,
+    val exitCode: Int? = null,
+    val problemCount: Int = 0,
+    val errorSummary: String = "",
+    val executedSteps: List<String> = emptyList(),
+) {
+    val durationMs: Long get() = ((endTimeMs ?: System.currentTimeMillis()) - startTimeMs).coerceAtLeast(0L)
+}
 
 data class LaunchConfig(
     val name: String,
     val type: String,
     val program: String,
     val args: List<String> = emptyList(),
+    val request: String = "launch",
+    val cwd: String? = null,
+    val env: Map<String, String> = emptyMap(),
+    val stopOnEntry: Boolean = false,
 )
 
 data class DebugFrame(
@@ -222,16 +259,37 @@ data class DebugFrame(
     val locals: Map<String, String>,
 )
 
+enum class DebugMode(val label: String) {
+    IDLE("Idle"),
+    UNSUPPORTED("DAP Adapter Unavailable"),
+    CONNECTING("Connecting to DAP"),
+    ACTIVE("DAP Session Active"),
+    STOPPED("Stopped"),
+    ERROR("Debug Error"),
+}
+
 data class DebugState(
     val isRunning: Boolean = false,
+    val mode: DebugMode = DebugMode.IDLE,
+    val isDapSupported: Boolean = false,
+    val adapterName: String = "",
     val configName: String = "",
     val currentLine: Int = 1,
     val callStack: List<DebugFrame> = emptyList(),
     val watchValues: Map<String, String> = emptyMap(),
     val traceLines: List<String> = emptyList(),
+    val statusMessage: String = "",
 )
 
-enum class TestStatus { PENDING, PASSED, FAILED }
+enum class TestStatus(val label: String) {
+    PENDING("Pending"),
+    RUNNING("Running"),
+    PASSED("Passed"),
+    FAILED("Failed"),
+    NOT_RUN("Not run"),
+    UNSUPPORTED("Unsupported"),
+    CANCELLED("Cancelled"),
+}
 
 data class TestResultItem(
     val name: String,
@@ -239,6 +297,8 @@ data class TestResultItem(
     val status: TestStatus,
     val durationMs: Long = 0L,
     val detail: String = "",
+    val runner: String = "",
+    val exitCode: Int? = null,
 )
 
 data class AiMessage(
@@ -300,7 +360,13 @@ data class IdeUiState(
     val activeTerminalId: String = "",
     val outputLines: List<String> = emptyList(),
     val tasks: List<TaskConfig> = emptyList(),
+    val selectedTaskLabel: String? = null,
+    val taskLoadError: String? = null,
+    val activeTaskRun: TaskRunRecord? = null,
+    val taskHistory: List<TaskRunRecord> = emptyList(),
     val launchConfigs: List<LaunchConfig> = emptyList(),
+    val availableTestRunners: List<String> = emptyList(),
+    val testsRunning: Boolean = false,
     val debugState: DebugState = DebugState(),
     val testResults: List<TestResultItem> = emptyList(),
     val extensions: List<ExtensionItem> = emptyList(),

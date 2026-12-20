@@ -56,10 +56,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.HourglassEmpty
 import com.example.model.BottomTab
+import com.example.model.DebugMode
 import com.example.model.DebugState
 import com.example.model.Diagnostic
 import com.example.model.DiagnosticSeverity
+import com.example.model.TaskRunRecord
+import com.example.model.TaskRunStatus
 import com.example.model.TerminalLineKind
 import com.example.model.TerminalSession
 import com.example.model.TestResultItem
@@ -89,6 +94,11 @@ fun BottomPanel(
     onStepDebug: () -> Unit,
     onStopDebug: () -> Unit,
     onRunTests: () -> Unit,
+    activeTaskRun: TaskRunRecord? = null,
+    testsRunning: Boolean = false,
+    onCancelTask: () -> Unit = {},
+    onClearOutput: () -> Unit = {},
+    onCancelTests: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalIdeColors.current
@@ -140,8 +150,24 @@ fun BottomPanel(
                 }
             }
             if (activeTab == BottomTab.TESTS) {
-                IconButton(onClick = onRunTests, modifier = Modifier.testTag("tests_run_button")) {
-                    Icon(Icons.Outlined.PlayArrow, contentDescription = "Run tests", tint = c.success, modifier = Modifier.size(18.dp))
+                if (testsRunning) {
+                    IconButton(onClick = onCancelTests, modifier = Modifier.testTag("tests_cancel_button")) {
+                        Icon(Icons.Outlined.Stop, contentDescription = "Cancel tests", tint = c.error, modifier = Modifier.size(18.dp))
+                    }
+                } else {
+                    IconButton(onClick = onRunTests, modifier = Modifier.testTag("tests_run_button")) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = "Run tests", tint = c.success, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            if (activeTab == BottomTab.OUTPUT) {
+                if (activeTaskRun?.status == TaskRunStatus.RUNNING) {
+                    IconButton(onClick = onCancelTask, modifier = Modifier.testTag("output_cancel_task_button")) {
+                        Icon(Icons.Outlined.Stop, contentDescription = "Stop running task", tint = c.error, modifier = Modifier.size(18.dp))
+                    }
+                }
+                IconButton(onClick = onClearOutput, modifier = Modifier.testTag("output_clear_button")) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Clear output", tint = c.textMuted, modifier = Modifier.size(18.dp))
                 }
             }
             IconButton(onClick = onClosePanel, modifier = Modifier.testTag("bottom_panel_close")) {
@@ -167,7 +193,12 @@ fun BottomPanel(
                 onQuickFix = onQuickFix,
                 modifier = Modifier.weight(1f),
             )
-            BottomTab.OUTPUT -> OutputTabView(lines = outputLines, modifier = Modifier.weight(1f))
+            BottomTab.OUTPUT -> OutputTabView(
+                lines = outputLines,
+                activeTaskRun = activeTaskRun,
+                onCancelTask = onCancelTask,
+                modifier = Modifier.weight(1f),
+            )
             BottomTab.DEBUG_CONSOLE -> DebugConsoleTabView(
                 state = debugState,
                 onStep = onStepDebug,
@@ -176,7 +207,9 @@ fun BottomPanel(
             )
             BottomTab.TESTS -> TestsTabView(
                 results = testResults,
+                testsRunning = testsRunning,
                 onRunAll = onRunTests,
+                onCancel = onCancelTests,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -451,17 +484,89 @@ private fun ProblemsTabView(
 }
 
 @Composable
-private fun OutputTabView(lines: List<String>, modifier: Modifier = Modifier) {
+private fun OutputTabView(
+    lines: List<String>,
+    activeTaskRun: TaskRunRecord?,
+    onCancelTask: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val c = LocalIdeColors.current
-    if (lines.isEmpty()) {
-        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No output logs yet.", color = c.textMuted, fontSize = 12.sp)
+    Column(modifier = modifier.fillMaxSize()) {
+        if (activeTaskRun != null) {
+            val statusColor = when (activeTaskRun.status) {
+                TaskRunStatus.SUCCEEDED -> c.success
+                TaskRunStatus.RUNNING, TaskRunStatus.PENDING -> c.accent
+                TaskRunStatus.FAILED, TaskRunStatus.TIMED_OUT -> c.error
+                TaskRunStatus.CANCELLED, TaskRunStatus.UNSUPPORTED -> c.warning
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.activityBarBg)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = activeTaskRun.status.label.uppercase(),
+                    color = statusColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(statusColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Text(
+                    text = buildString {
+                        append(activeTaskRun.taskLabel)
+                        if (activeTaskRun.exitCode != null) append(" • exit ${activeTaskRun.exitCode}")
+                        if (activeTaskRun.status != TaskRunStatus.RUNNING) append(" • ${activeTaskRun.durationMs}ms")
+                    },
+                    color = c.textPrimary,
+                    fontSize = 11.sp,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    modifier = Modifier.weight(1f),
+                )
+                if (activeTaskRun.status == TaskRunStatus.RUNNING) {
+                    Text(
+                        text = "Stop",
+                        color = c.error,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .border(1.dp, c.error.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                            .clickable(onClick = onCancelTask)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("output_stop_inline"),
+                    )
+                }
+            }
         }
-        return
-    }
-    LazyColumn(modifier = modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        items(lines) { line ->
-            Text(line, color = c.textSecondary, fontSize = 12.sp, fontFamily = JetBrainsMonoFontFamily)
+        if (lines.isEmpty()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("No output logs yet.", color = c.textMuted, fontSize = 12.sp)
+            }
+        } else {
+            val listState = rememberLazyListState()
+            LaunchedEffect(lines.size) {
+                if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(lines) { line ->
+                    val tint = when {
+                        line.startsWith("[err]") || line.contains("FAILED") || line.contains("ERROR") -> c.error
+                        line.startsWith("[task]") || line.startsWith("[test]") || line.startsWith("[dap]") -> c.accent
+                        else -> c.textSecondary
+                    }
+                    Text(line, color = tint, fontSize = 12.sp, fontFamily = JetBrainsMonoFontFamily)
+                }
+            }
         }
     }
 }
@@ -475,24 +580,63 @@ private fun DebugConsoleTabView(
 ) {
     val c = LocalIdeColors.current
     Column(modifier = modifier.fillMaxSize().padding(10.dp)) {
-        if (state.isRunning) {
+        if (state.mode == DebugMode.UNSUPPORTED) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.warning.copy(alpha = 0.14f))
+                    .border(1.dp, c.warning.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.WarningAmber, contentDescription = "DAP unsupported", tint = c.warning, modifier = Modifier.size(16.dp))
+                Text(
+                    text = state.statusMessage.ifBlank { "No compatible DAP adapter installed. Real debugging is unsupported on this device." },
+                    color = c.warning,
+                    fontSize = 11.sp,
+                )
+            }
+        } else if (state.mode == DebugMode.ACTIVE && state.isRunning) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("DEBUG: ${state.configName} (line ${state.currentLine})", color = c.warning, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                IconButton(onClick = onStep) {
+                Text(
+                    text = "DAP: ${state.configName} (${state.adapterName}) — line ${state.currentLine}",
+                    color = c.success,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onStep, modifier = Modifier.testTag("debug_step_button")) {
                     Icon(Icons.Outlined.SkipNext, contentDescription = "Step next line", tint = c.accent, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onStop) {
+                IconButton(onClick = onStop, modifier = Modifier.testTag("debug_stop_button")) {
                     Icon(Icons.Outlined.Stop, contentDescription = "Stop debug session", tint = c.error, modifier = Modifier.size(18.dp))
                 }
             }
+        } else if (state.mode == DebugMode.CONNECTING || state.mode == DebugMode.ERROR) {
+            val tint = if (state.mode == DebugMode.ERROR) c.error else c.accent
+            Text(
+                text = "${state.mode.label}: ${state.statusMessage}",
+                color = tint,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
         }
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(state.traceLines.ifEmpty { listOf("Open Run & Debug sidebar to start a static step-trace session.") }) { line ->
-                Text(line, color = c.textSecondary, fontSize = 12.sp, fontFamily = JetBrainsMonoFontFamily)
+            items(state.traceLines.ifEmpty { listOf("Open Run & Debug sidebar to launch a DAP adapter session when available.") }) { line ->
+                val tint = when {
+                    line.contains("UNSUPPORTED") -> c.warning
+                    line.contains("ERROR") -> c.error
+                    else -> c.textSecondary
+                }
+                Text(line, color = tint, fontSize = 12.sp, fontFamily = JetBrainsMonoFontFamily)
             }
         }
     }
@@ -501,7 +645,9 @@ private fun DebugConsoleTabView(
 @Composable
 private fun TestsTabView(
     results: List<TestResultItem>,
+    testsRunning: Boolean,
     onRunAll: () -> Unit,
+    onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalIdeColors.current
@@ -512,29 +658,76 @@ private fun TestsTabView(
                     .clip(RoundedCornerShape(8.dp))
                     .background(c.accentSoft)
                     .clickable(onClick = onRunAll)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("tests_empty_run_button"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Outlined.PlayArrow, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Discover & Run Workspace Tests", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Run Workspace Tests", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         return
     }
-    LazyColumn(modifier = modifier.fillMaxSize().padding(vertical = 4.dp)) {
-        items(results) { item ->
-            val icon = if (item.status == TestStatus.PASSED) Icons.Outlined.CheckCircleOutline else Icons.Outlined.ErrorOutline
-            val tint = if (item.status == TestStatus.PASSED) c.success else c.error
+    Column(modifier = modifier.fillMaxSize()) {
+        if (testsRunning) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.activityBarBg)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(icon, contentDescription = item.status.name, tint = tint, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(item.name, color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("${item.file} — ${item.detail} (${item.durationMs}ms)", color = c.textMuted, fontSize = 11.sp)
+                Text("Executing real test runner…", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(
+                    text = "Cancel",
+                    color = c.error,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .border(1.dp, c.error.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                        .clickable(onClick = onCancel)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 4.dp)) {
+            items(results) { item ->
+                val (icon, tint) = when (item.status) {
+                    TestStatus.PASSED -> Icons.Outlined.CheckCircleOutline to c.success
+                    TestStatus.FAILED -> Icons.Outlined.ErrorOutline to c.error
+                    TestStatus.RUNNING, TestStatus.PENDING -> Icons.Outlined.HourglassEmpty to c.accent
+                    TestStatus.NOT_RUN -> Icons.Outlined.Info to c.textMuted
+                    TestStatus.UNSUPPORTED, TestStatus.CANCELLED -> Icons.Outlined.WarningAmber to c.warning
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(icon, contentDescription = item.status.label, tint = tint, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(item.name, color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = item.status.label.uppercase(),
+                                color = tint,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        val meta = buildString {
+                            append(item.file)
+                            if (item.runner.isNotBlank()) append(" [${item.runner}]")
+                            if (item.exitCode != null) append(" exit=${item.exitCode}")
+                            if (item.durationMs > 0L) append(" (${item.durationMs}ms)")
+                        }
+                        Text(meta, color = c.textMuted, fontSize = 10.5.sp, fontFamily = JetBrainsMonoFontFamily)
+                        if (item.detail.isNotBlank()) {
+                            Text(item.detail, color = c.textSecondary, fontSize = 11.sp)
+                        }
+                    }
                 }
             }
         }

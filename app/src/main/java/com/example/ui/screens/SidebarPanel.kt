@@ -115,6 +115,10 @@ fun SidebarPanel(
     onConvertActivePyToNotebook: () -> Unit,
     onOpenColabUrl: (String) -> Unit,
     onImportGitHubNotebook: (String, String, String, String) -> Unit,
+    onSelectTask: (String) -> Unit = {},
+    onCancelTask: () -> Unit = {},
+    onReloadTasks: () -> Unit = {},
+    onCancelTests: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalIdeColors.current
@@ -178,6 +182,10 @@ fun SidebarPanel(
                 onRunTask = onRunTask,
                 onStartDebug = onStartDebug,
                 onRunTests = onRunTests,
+                onSelectTask = onSelectTask,
+                onCancelTask = onCancelTask,
+                onReloadTasks = onReloadTasks,
+                onCancelTests = onCancelTests,
             )
             ActivityTab.EXTENSIONS -> ExtensionsSidebar(
                 state = state,
@@ -644,11 +652,31 @@ private fun RunDebugSidebar(
     onRunTask: (TaskConfig) -> Unit,
     onStartDebug: (LaunchConfig) -> Unit,
     onRunTests: () -> Unit,
+    onSelectTask: (String) -> Unit,
+    onCancelTask: () -> Unit,
+    onReloadTasks: () -> Unit,
+    onCancelTests: () -> Unit,
 ) {
     val c = LocalIdeColors.current
+    val activeRun = state.activeTaskRun
+    val isTaskRunning = activeRun?.status == com.example.model.TaskRunStatus.RUNNING
+    val selectedTask = state.tasks.firstOrNull { it.label == state.selectedTaskLabel } ?: state.tasks.firstOrNull()
+
     LazyColumn(modifier = Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Text("LAUNCH CONFIGS (launch.json)", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("LAUNCH CONFIGS (launch.json)", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    text = if (state.debugState.isDapSupported) "DAP Ready" else "No DAP",
+                    color = if (state.debugState.isDapSupported) c.success else c.warning,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background((if (state.debugState.isDapSupported) c.success else c.warning).copy(alpha = 0.14f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
         }
         items(state.launchConfigs) { cfg ->
             Row(
@@ -658,51 +686,194 @@ private fun RunDebugSidebar(
                     .background(c.editorBg)
                     .border(1.dp, c.border, RoundedCornerShape(8.dp))
                     .clickable { onStartDebug(cfg) }
-                    .padding(10.dp),
+                    .padding(10.dp)
+                    .testTag("launch_config_${cfg.name}"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.PlayArrow, contentDescription = null, tint = c.success, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.PlayArrow, contentDescription = "Launch ${cfg.name}", tint = c.success, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(cfg.name, color = c.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                    Text(cfg.program, color = c.textMuted, fontSize = 11.sp, fontFamily = JetBrainsMonoFontFamily)
+                    Text("${cfg.type} • ${cfg.program}", color = c.textMuted, fontSize = 10.5.sp, fontFamily = JetBrainsMonoFontFamily)
                 }
             }
         }
+
         item {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text("TASKS (tasks.json)", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("TASKS (tasks.json)", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    text = "Reload",
+                    color = c.accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onReloadTasks)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                        .testTag("tasks_reload_button"),
+                )
+            }
         }
+
+        if (!state.taskLoadError.isNullOrBlank()) {
+            item {
+                Text(
+                    text = state.taskLoadError,
+                    color = c.error,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(c.error.copy(alpha = 0.12f))
+                        .border(1.dp, c.error.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                        .padding(8.dp)
+                        .testTag("tasks_error_banner"),
+                )
+            }
+        }
+
         items(state.tasks) { task ->
+            val isSelected = task.label == selectedTask?.label
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(c.editorBg)
-                    .clickable { onRunTask(task) }
-                    .padding(10.dp),
+                    .background(if (isSelected) c.accentSoft else c.editorBg)
+                    .border(1.dp, if (isSelected) c.accent else c.border, RoundedCornerShape(8.dp))
+                    .clickable { onSelectTask(task.label) }
+                    .padding(10.dp)
+                    .testTag("task_item_${task.label}"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(task.label, color = c.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(task.label, color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = task.group ?: task.type,
+                            color = c.accent,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(c.accent.copy(alpha = 0.12f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
                     if (task.description.isNotBlank()) {
-                        Text(task.description, color = c.textMuted, fontSize = 11.sp)
+                        Text(task.description, color = c.textMuted, fontSize = 10.5.sp)
+                    }
+                    if (task.dependsOn.isNotEmpty()) {
+                        Text(
+                            text = "dependsOn: ${task.dependsOn.joinToString(", ")}",
+                            color = c.textMuted,
+                            fontSize = 10.sp,
+                            fontFamily = JetBrainsMonoFontFamily,
+                        )
                     }
                 }
-                Icon(Icons.Outlined.PlayArrow, contentDescription = "Run ${task.label}", tint = c.accent, modifier = Modifier.size(18.dp))
+                IconButton(onClick = { onRunTask(task) }) {
+                    Icon(Icons.Outlined.PlayArrow, contentDescription = "Run ${task.label}", tint = c.accent, modifier = Modifier.size(18.dp))
+                }
             }
         }
-        item {
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedButton(onClick = onRunTests, modifier = Modifier.fillMaxWidth()) {
-                Text("Run Workspace Tests", color = c.textPrimary, fontSize = 12.sp)
-            }
-        }
-        if (state.debugState.isRunning) {
+
+        if (selectedTask != null) {
             item {
-                Text("WATCH / LOCALS", color = c.warning, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                state.debugState.watchValues.forEach { (k, v) ->
-                    Text("$k = $v", color = c.textSecondary, fontSize = 11.sp, fontFamily = JetBrainsMonoFontFamily)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isTaskRunning) {
+                        OutlinedButton(
+                            onClick = onCancelTask,
+                            modifier = Modifier.weight(1f).testTag("sidebar_cancel_task"),
+                        ) {
+                            Text("Stop '${activeRun.taskLabel}'", color = c.error, fontSize = 11.sp)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onRunTask(selectedTask) },
+                            modifier = Modifier.weight(1f).testTag("sidebar_run_selected_task"),
+                        ) {
+                            Text("Run Selected", color = c.accent, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("TEST RUNNERS", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            if (state.availableTestRunners.isEmpty()) {
+                Text(
+                    "No executable test runner detected (Gradle+JDK, python3, or node). Tests will report NOT RUN or UNSUPPORTED.",
+                    color = c.warning,
+                    fontSize = 10.5.sp,
+                )
+            } else {
+                Text(
+                    "Detected: ${state.availableTestRunners.joinToString(", ")}",
+                    color = c.success,
+                    fontSize = 10.5.sp,
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            if (state.testsRunning) {
+                OutlinedButton(onClick = onCancelTests, modifier = Modifier.fillMaxWidth().testTag("sidebar_cancel_tests")) {
+                    Text("Cancel Test Run", color = c.error, fontSize = 12.sp)
+                }
+            } else {
+                OutlinedButton(onClick = onRunTests, modifier = Modifier.fillMaxWidth().testTag("sidebar_run_tests")) {
+                    Text("Run Workspace Tests", color = c.textPrimary, fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (state.taskHistory.isNotEmpty()) {
+            item {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text("RECENT TASK RUNS", color = c.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+            items(state.taskHistory.take(5)) { rec ->
+                val tint = when (rec.status) {
+                    com.example.model.TaskRunStatus.SUCCEEDED -> c.success
+                    com.example.model.TaskRunStatus.FAILED, com.example.model.TaskRunStatus.TIMED_OUT -> c.error
+                    com.example.model.TaskRunStatus.RUNNING, com.example.model.TaskRunStatus.PENDING -> c.accent
+                    else -> c.warning
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(c.editorBg)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(rec.taskLabel, color = c.textPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    Text(
+                        text = buildString {
+                            append(rec.status.label)
+                            if (rec.exitCode != null) append(" (${rec.exitCode})")
+                            append(" • ${rec.durationMs}ms")
+                        },
+                        color = tint,
+                        fontSize = 10.sp,
+                        fontFamily = JetBrainsMonoFontFamily,
+                    )
+                }
+            }
+        }
+
+        if (state.debugState.mode == com.example.model.DebugMode.ACTIVE && state.debugState.isRunning) {
+            item {
+                Text("CALL STACK", color = c.success, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                state.debugState.callStack.forEach { frame ->
+                    Text(
+                        "${frame.functionName} (${frame.file}:${frame.line})",
+                        color = c.textSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = JetBrainsMonoFontFamily,
+                    )
                 }
             }
         }

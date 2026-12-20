@@ -25,21 +25,30 @@ Identity preserved: `namespace = "com.example"`, `applicationId = "com.aistudio.
 5. **Google Colab & AI Honesty**
    - External browser launch only (no embedded WebView OAuth, no fake cloud runtimes).
    - Firebase AI Logic setup was explicitly declined; AI remains a clearly labeled placeholder with opt-in context OFF by default.
-6. **CI Workflow (`.github/workflows/android-ci.yml`)**
+6. **Workflow Engine, Honest Test Runner & DAP Transport (`ProcessExecutor.kt`, `TaskRunner.kt`, `DapClient.kt`)**
+   - Full `.vscode/tasks.json` parsing (`args`, `options.cwd`, `options.env`, `group`, `dependsOn`, `problemMatcher`, `timeoutSeconds`) with explicit malformed-config diagnostics.
+   - API 24–37 safe `ProcessExecutor` backend using `ProcessCompat`: direct argv execution for `"process"` tasks (no shell interpolation), canonical workspace `cwd` containment, bounded stdout/stderr streaming, ANSI stripping, secret redaction, timeouts, cancellation, and exact exit codes.
+   - Sequential `dependsOn` execution with DFS topological sort, cycle detection, and missing-dependency errors.
+   - Task output streams live to **Output** and **Terminal** panels; problem matchers (`$kotlin`/`$gradle`, `$python`, generic `file:line:col`) populate **Problems**.
+   - Real test runner detection & execution only (Gradle+JDK with executable `gradlew`/`gradle`, Python `pytest`/`unittest`, Node `--test`/`npm test`); never reports static file inspection as `PASSED` (returns `NOT_RUN` or `UNSUPPORTED`).
+   - Real async `Content-Length` framed DAP transport (`DapSession`, `DapAdapterRegistry`). Static step-trace simulation removed; when no compatible DAP adapter binary is installed, debugging is explicitly labeled `UNSUPPORTED`.
+7. **CI Workflow (`.github/workflows/android-ci.yml`)**
    - GitHub Actions workflow running `:app:testDebugUnitTest`, `:app:lintDebug`, and `:app:assembleDebug`.
 
 ## Verification Results
 
-- `./gradlew :app:testDebugUnitTest`: **32/32 passed** (`0` failures, `0` errors, `0` skipped)
+- `./gradlew :app:testDebugUnitTest`: **42/42 passed** (`0` failures, `0` errors, `0` skipped)
   - `ExampleRobolectricTest`: 1
   - `ExampleUnitTest`: 1
   - `VSCodroidEnginesTest`: 15
+  - `VSCodroidWorkflowEngineTest`: 10
   - `VSCodroidWorkstationTest`: 6
   - `VSCodroidWorkstationUpgradeTest`: 9
-- `./gradlew :app:lintDebug`: **PASSED — 0 errors**, 56 warnings, 1 hint (fixed 16 API-26 `Process` `NewApi` errors via `ProcessCompat.kt` for `minSdk 24` and 1 `UnusedMaterial3ScaffoldPaddingParameter` error in `VSCodroidScreen.kt`).
+- `./gradlew :app:lintDebug`: **PASSED — 0 errors**, 58 warnings (API 24 compatibility maintained via `ProcessCompat.kt`).
 - `./gradlew :app:assembleDebug`: **BUILD SUCCESSFUL**
 - **Not Executed / Requires Physical Android Device or Remote Server:**
   - Native `forkpty()` JNI build (NDK/CMake absent in container) and interactive curses apps (`vim`, `htop`).
   - Physical Android API 29+ W^X `noexec` & `nativeLibraryDir` runtime execution test.
+  - Live external DAP adapter debugging session (`debugpy`, `kotlin-debug-adapter`, `js-debug-adapter`) on a real Android device.
   - Live remote Jupyter Server & Google Colab browser end-to-end session test.
   - On-device TalkBack, foldable/tablet layout, and streaming emulator visual interaction tests.
