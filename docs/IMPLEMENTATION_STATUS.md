@@ -32,21 +32,25 @@ Identity preserved: `namespace = "com.example"`, `applicationId = "com.aistudio.
    - Task output streams live to **Output** and **Terminal** panels; problem matchers (`$kotlin`/`$gradle`, `$python`, generic `file:line:col`) populate **Problems**.
    - Real test runner detection & execution only (Gradle+JDK with executable `gradlew`/`gradle`, Python `pytest`/`unittest`, Node `--test`/`npm test`); never reports static file inspection as `PASSED` (returns `NOT_RUN` or `UNSUPPORTED`).
    - Real async `Content-Length` framed DAP transport (`DapSession`, `DapAdapterRegistry`). Static step-trace simulation removed; when no compatible DAP adapter binary is installed, debugging is explicitly labeled `UNSUPPORTED`.
-7. **CI Workflow (`.github/workflows/android-ci.yml`)**
-   - GitHub Actions workflow running `:app:testDebugUnitTest`, `:app:lintDebug`, and `:app:assembleDebug`.
+7. **CI Workflow (`.github/workflows/android-ci.yml` + `app/build.gradle.kts`)**
+   - Clean `ubuntu-latest` workflow: JDK 21, Python 3.11, Android SDK with accepted licenses and explicit `platforms;android-37.0` + `build-tools;37.0.0`, cached & SHA-512 verified `org.robolectric:android-all-instrumented:16-robolectric-13921718-i7` from canonical `https://repo.maven.apache.org/maven2`, temporary CI `debug.keystore` generated via `keytool` (release signing untouched), executable `gradlew`, full failure diagnostics, and artifact upload on failure.
+   - `TerminalEngine.runAndroidShell()` now routes through `ProcessExecutor` (consistent `/system/bin/sh` or `/bin/sh` lookup, cancellation, bounded streaming, ANSI stripping, secret redaction, exact exit codes).
 
 ## Verification Results
 
-- `./gradlew :app:testDebugUnitTest`: **42/42 passed** (`0` failures, `0` errors, `0` skipped)
+- `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2 -Drobolectric.logging.enabled=true`: **BUILD SUCCESSFUL**
+- Unit & Robolectric tests: **43/43 passed** (`0` failures, `0` errors, `0` skipped)
   - `ExampleRobolectricTest`: 1
   - `ExampleUnitTest`: 1
   - `VSCodroidEnginesTest`: 15
-  - `VSCodroidWorkflowEngineTest`: 10
+  - `VSCodroidWorkflowEngineTest`: 11
   - `VSCodroidWorkstationTest`: 6
   - `VSCodroidWorkstationUpgradeTest`: 9
 - `./gradlew :app:lintDebug`: **PASSED — 0 errors**, 58 warnings (API 24 compatibility maintained via `ProcessCompat.kt`).
 - `./gradlew :app:assembleDebug`: **BUILD SUCCESSFUL**
-- **Not Executed / Requires Physical Android Device or Remote Server:**
+- Robolectric artifact SHA-512 check verified locally (`POM SHA512 OK`, `JAR SHA512 OK`).
+- **Not Executed / Requires GitHub Runner, Physical Android Device, or Remote Server:**
+  - Live GitHub Actions CI run on `ubuntu-latest` (this workspace has no `.git` repository, remote, or GitHub credentials; cannot push/open PR directly).
   - Native `forkpty()` JNI build (NDK/CMake absent in container) and interactive curses apps (`vim`, `htop`).
   - Physical Android API 29+ W^X `noexec` & `nativeLibraryDir` runtime execution test.
   - Live external DAP adapter debugging session (`debugpy`, `kotlin-debug-adapter`, `js-debug-adapter`) on a real Android device.

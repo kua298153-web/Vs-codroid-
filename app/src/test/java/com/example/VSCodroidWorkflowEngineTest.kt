@@ -2,16 +2,20 @@ package com.example
 
 import com.example.data.DapEvent
 import com.example.data.DapSession
+import com.example.data.GitRepository
 import com.example.data.LspClient
 import com.example.data.ProcessExecutor
 import com.example.data.ProcessHandle
 import com.example.data.ProcessRequest
 import com.example.data.TaskRunner
+import com.example.data.TerminalEngine
 import com.example.data.ToolchainManager
 import com.example.data.WorkspaceRepository
 import com.example.model.DiagnosticSeverity
 import com.example.model.TaskConfig
 import com.example.model.TaskRunStatus
+import com.example.model.TerminalLineKind
+import com.example.model.TerminalSession
 import com.example.model.TestStatus
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -238,10 +242,10 @@ class VSCodroidWorkflowEngineTest {
         """.trimIndent()
         File(root, ".vscode/tasks.json").writeText(invalidEntries)
         val diagResult = runner.loadTasksWithDiagnostics(root)
-        assertNotNull(diagResult.error)
-        assertTrue(diagResult.error!!.contains("Duplicate"))
-        assertTrue(diagResult.error!!.contains("unsupported type"))
-        assertTrue(diagResult.error!!.contains("missing required 'command'"))
+        val diagErr = checkNotNull(diagResult.error) { "Expected task config validation errors" }
+        assertTrue(diagErr.contains("Duplicate"))
+        assertTrue(diagErr.contains("unsupported type"))
+        assertTrue(diagErr.contains("missing required 'command'"))
     }
 
     @Test
@@ -467,5 +471,19 @@ class VSCodroidWorkflowEngineTest {
         assertTrue(session.next(1).isSuccess)
         session.disconnect()
         serverThread.join(2_000L)
+    }
+
+    @Test
+    fun terminalEngine_executesShellCommandWithExitCodeAndRedaction() = runBlocking {
+        val (repo, root) = newWorkspace()
+        val git = GitRepository(repo)
+        val engine = TerminalEngine(repo, git)
+        val session = TerminalSession(id = "term-exec", title = "sh")
+
+        val res = engine.execute(session, root, "sh -c 'echo ok; echo err_line 1>&2; echo API_KEY=AIzaSy123456789012345678901234567890; exit 9'")
+        assertTrue("Expected stdout line 'ok': ${res.lines}", res.lines.any { it.text == "ok" && it.kind == TerminalLineKind.OUTPUT })
+        assertTrue("Expected stderr line 'err_line': ${res.lines}", res.lines.any { it.text == "err_line" && it.kind == TerminalLineKind.ERROR })
+        assertTrue("Expected exit code 9: ${res.lines}", res.lines.any { it.text == "[exit 9]" && it.kind == TerminalLineKind.SYSTEM })
+        assertFalse("Secret must be redacted", res.lines.any { it.text.contains("AIzaSy123456789012345678901234567890") })
     }
 }

@@ -27,14 +27,88 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses and install Platform 37 & Build Tools
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Robolectric Android SDK artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-16-13921718-i7
+
+      - name: Pre-fetch & verify Robolectric Android SDK 36 artifact from Maven Central
+        run: |
+          set -euo pipefail
+          VERSION="16-robolectric-13921718-i7"
+          ARTIFACT="android-all-instrumented-${VERSION}"
+          REPO="https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/${VERSION}"
+          DEST="${HOME}/.m2/repository/org/robolectric/android-all-instrumented/${VERSION}"
+          mkdir -p "${DEST}"
+
+          fetch_if_missing() {
+            local file="$1"
+            if [ ! -s "${DEST}/${file}" ]; then
+              echo "Downloading ${file} from Maven Central..."
+              curl --fail --silent --show-error --location \
+                --retry 5 --retry-all-errors --retry-delay 3 \
+                --output "${DEST}/${file}.part" \
+                "${REPO}/${file}"
+              mv "${DEST}/${file}.part" "${DEST}/${file}"
+            fi
+          }
+
+          fetch_if_missing "${ARTIFACT}.pom.sha512"
+          fetch_if_missing "${ARTIFACT}.pom"
+          fetch_if_missing "${ARTIFACT}.jar.sha512"
+          fetch_if_missing "${ARTIFACT}.jar"
+
+          echo "Verifying SHA-512 checksums..."
+          EXPECTED_POM="$(tr -d '[:space:]' < "${DEST}/${ARTIFACT}.pom.sha512")"
+          ACTUAL_POM="$(sha512sum "${DEST}/${ARTIFACT}.pom" | awk '{print $1}')"
+          if [ "${EXPECTED_POM}" != "${ACTUAL_POM}" ]; then
+            echo "POM SHA-512 mismatch! Expected ${EXPECTED_POM}, got ${ACTUAL_POM}"
+            rm -f "${DEST}/${ARTIFACT}.pom" "${DEST}/${ARTIFACT}.pom.sha512"
+            exit 1
+          fi
+
+          EXPECTED_JAR="$(tr -d '[:space:]' < "${DEST}/${ARTIFACT}.jar.sha512")"
+          ACTUAL_JAR="$(sha512sum "${DEST}/${ARTIFACT}.jar" | awk '{print $1}')"
+          if [ "${EXPECTED_JAR}" != "${ACTUAL_JAR}" ]; then
+            echo "JAR SHA-512 mismatch! Expected ${EXPECTED_JAR}, got ${ACTUAL_JAR}"
+            rm -f "${DEST}/${ARTIFACT}.jar" "${DEST}/${ARTIFACT}.jar.sha512"
+            exit 1
+          fi
+          echo "Verified ${ARTIFACT}.jar (${ACTUAL_JAR})"
+
+      - name: Generate temporary CI debug keystore
+        run: |
+          set -euo pipefail
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 365 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
 
       - name: Run unit & Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --stacktrace -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2 -Drobolectric.logging.enabled=true
 
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --stacktrace
@@ -49,6 +123,7 @@ jobs:
           name: android-ci-reports
           path: |
             app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
             app/build/reports/lint-results-debug.txt
           if-no-files-found: ignore

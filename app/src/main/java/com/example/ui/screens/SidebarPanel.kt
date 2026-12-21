@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -35,7 +36,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Restore
@@ -254,7 +254,7 @@ private fun ExplorerSidebar(
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = { newEntryMode = "file"; draftName = "" }, modifier = Modifier.testTag("explorer_new_file")) {
-                Icon(Icons.Outlined.NoteAdd, contentDescription = "New file", tint = c.textSecondary, modifier = Modifier.size(17.dp))
+                Icon(Icons.AutoMirrored.Outlined.NoteAdd, contentDescription = "New file", tint = c.textSecondary, modifier = Modifier.size(17.dp))
             }
             IconButton(onClick = { newEntryMode = "folder"; draftName = "" }, modifier = Modifier.testTag("explorer_new_folder")) {
                 Icon(Icons.Outlined.CreateNewFolder, contentDescription = "New folder", tint = c.textSecondary, modifier = Modifier.size(17.dp))

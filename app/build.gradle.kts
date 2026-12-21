@@ -63,7 +63,25 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        val repoUrl = System.getProperty("robolectric.dependency.repo.url")
+          ?: "https://repo.maven.apache.org/maven2"
+        it.systemProperty("robolectric.dependency.repo.url", repoUrl)
+        it.systemProperty("robolectric.dependency.repo.id", "maven-central")
+        val roboLogging = System.getProperty("robolectric.logging.enabled")
+          ?: if (System.getenv("CI") == "true") "true" else "false"
+        it.systemProperty("robolectric.logging.enabled", roboLogging)
+        it.testLogging {
+          events("failed", "skipped")
+          exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+          showStandardStreams = false
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

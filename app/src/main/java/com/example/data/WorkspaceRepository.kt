@@ -322,13 +322,13 @@ class WorkspaceRepository(private val baseRoot: File) {
                   "label": "Run Workspace Tests",
                   "type": "test",
                   "command": "run",
-                  "description": "Discover and execute lightweight workspace verification checks"
+                  "description": "Execute real test runners when installed (Gradle, pytest/unittest, node)"
                 },
                 {
                   "label": "Show System Info",
                   "type": "shell",
                   "command": "uname -a && pwd",
-                  "description": "Execute Android shell command inside active workspace"
+                  "description": "Execute shell command inside active workspace"
                 }
               ]
             }
@@ -342,10 +342,11 @@ class WorkspaceRepository(private val baseRoot: File) {
               "version": "0.2.0",
               "configurations": [
                 {
-                  "name": "Trace Main.kt",
-                  "type": "trace",
+                  "name": "Launch Main.kt (DAP)",
+                  "type": "kotlin",
+                  "request": "launch",
                   "program": "src/Main.kt",
-                  "args": ["--verbose"]
+                  "args": []
                 }
               ]
             }

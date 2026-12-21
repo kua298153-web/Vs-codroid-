@@ -9,7 +9,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 data class TerminalCommandResult(
     val lines: List<TerminalLine>,
@@ -276,13 +275,12 @@ class TerminalEngine(
     }
 
     @Volatile
-    private var activeProcess: Process? = null
+    private var activeHandle: ProcessHandle? = null
 
     fun cancelActiveProcess(): Boolean {
-        val proc = activeProcess ?: return false
-        ProcessCompat.destroyForcibly(proc)
-        activeProcess = null
-        return true
+        val handle = activeHandle ?: return false
+        activeHandle = null
+        return handle.cancel()
     }
 
     private fun runGitCommand(workspaceRoot: File, args: List<String>): TerminalCommandResult {
@@ -408,62 +406,39 @@ class TerminalEngine(
         command: String,
         envVars: Map<String, String>,
     ): TerminalCommandResult = withContext(Dispatchers.IO) {
+        val handle = ProcessHandle()
+        activeHandle = handle
         try {
-            val pb = ProcessBuilder("/system/bin/sh", "-c", command)
-                .directory(cwd)
-                .redirectErrorStream(false)
-            pb.environment().putAll(envVars)
-            val process = pb.start()
-            activeProcess = process
-
-            val stdoutBuf = StringBuilder()
-            val stderrBuf = StringBuilder()
-            val outThread = Thread {
-                runCatching {
-                    process.inputStream.bufferedReader().use { r ->
-                        val c = CharArray(32_768)
-                        val n = r.read(c)
-                        if (n > 0) stdoutBuf.append(c, 0, n)
-                    }
-                }
-            }
-            val errThread = Thread {
-                runCatching {
-                    process.errorStream.bufferedReader().use { r ->
-                        val c = CharArray(16_384)
-                        val n = r.read(c)
-                        if (n > 0) stderrBuf.append(c, 0, n)
-                    }
-                }
-            }
-            outThread.start()
-            errThread.start()
-
-            val finished = ProcessCompat.waitFor(process, 10, TimeUnit.SECONDS)
-            if (!finished) {
-                ProcessCompat.destroyForcibly(process)
-                activeProcess = null
-                return@withContext TerminalCommandResult(listOf(error("Command timed out after 10s.")))
-            }
-            outThread.join(1000)
-            errThread.join(1000)
-            activeProcess = null
-
+            val outcome = ProcessExecutor.execute(
+                request = ProcessRequest(
+                    command = command,
+                    isShellCommand = true,
+                    cwd = cwd,
+                    env = envVars,
+                    timeoutMs = 15_000L,
+                    maxOutputChars = 65_536,
+                    workspaceRoot = cwd,
+                ),
+                handle = handle,
+            )
             val resultLines = mutableListOf<TerminalLine>()
-            val outText = SecurityGuards.redactSecrets(stdoutBuf.toString().trimEnd())
-            val errText = SecurityGuards.redactSecrets(stderrBuf.toString().trimEnd())
+            val outText = outcome.stdout.trimEnd()
+            val errText = outcome.stderr.trimEnd()
             if (outText.isNotEmpty()) {
-                outText.split('\n').take(100).forEach { resultLines.add(output(it)) }
+                outText.split('\n').take(120).forEach { resultLines.add(output(it)) }
             }
             if (errText.isNotEmpty()) {
-                errText.split('\n').take(60).forEach { resultLines.add(error(it)) }
+                errText.split('\n').take(80).forEach { resultLines.add(error(it)) }
             }
-            val exitCode = process.exitValue()
-            resultLines.add(system("[exit $exitCode]"))
+            when {
+                outcome.cancelled -> resultLines.add(error("Command cancelled."))
+                outcome.timedOut -> resultLines.add(error(outcome.errorMessage ?: "Command timed out."))
+                outcome.errorMessage != null -> resultLines.add(error(outcome.errorMessage))
+                outcome.exitCode != null -> resultLines.add(system("[exit ${outcome.exitCode}]"))
+            }
             TerminalCommandResult(resultLines)
-        } catch (e: Exception) {
-            activeProcess = null
-            TerminalCommandResult(listOf(error("Shell error: ${e.message ?: "unavailable"}")))
+        } finally {
+            activeHandle = null
         }
     }
 

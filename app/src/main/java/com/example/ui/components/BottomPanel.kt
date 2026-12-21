@@ -306,7 +306,7 @@ private fun TerminalTabView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (active?.cwdRelative.isNullOrBlank()) "$ " else "${active?.cwdRelative} $ ",
+                text = if (active?.cwdRelative.isNullOrBlank()) "$ " else "${active.cwdRelative} $ ",
                 color = c.success,
                 fontSize = 12.sp,
                 fontFamily = JetBrainsMonoFontFamily,
